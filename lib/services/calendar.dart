@@ -73,42 +73,72 @@ class CalendarService {
     }
     try {
       final api = gcal.CalendarApi(client);
-      final end = item.when.add(const Duration(hours: 1));
-      // Emlékeztetők a naptárban is: 2 órával előtte, és előző nap 20:00.
-      final dayBefore20 = DateTime(
-        item.when.year,
-        item.when.month,
-        item.when.day - 1,
-        20,
-      );
-      final minutesDayBefore = item.when.difference(dayBefore20).inMinutes;
-      final event = gcal.Event(
-        summary: item.title,
-        location: item.location,
-        description: 'HangTeendő alkalmazásból rögzítve.',
-        start: gcal.EventDateTime(
-          dateTime: item.when.toUtc(),
-          timeZone: 'Europe/Budapest',
-        ),
-        end: gcal.EventDateTime(
-          dateTime: end.toUtc(),
-          timeZone: 'Europe/Budapest',
-        ),
-        reminders: gcal.EventReminders(
-          useDefault: false,
-          overrides: [
-            gcal.EventReminder(method: 'popup', minutes: 120),
-            if (minutesDayBefore > 120)
-              gcal.EventReminder(method: 'popup', minutes: minutesDayBefore),
-          ],
-        ),
-      );
-      final created = await api.events.insert(event, 'primary');
+      final created = await api.events.insert(_buildEvent(item), 'primary');
       _recordSync(true, '„${item.title}” bekerült a Google Naptárba.');
       return created.id;
     } catch (e) {
       _recordSync(false, e.toString());
       return null;
+    }
+  }
+
+  gcal.Event _buildEvent(TodoItem item) {
+    final end = item.when.add(const Duration(hours: 1));
+    // Emlékeztetők a naptárban is: 2 órával előtte, és előző nap 20:00.
+    final dayBefore20 = DateTime(
+      item.when.year,
+      item.when.month,
+      item.when.day - 1,
+      20,
+    );
+    final minutesDayBefore = item.when.difference(dayBefore20).inMinutes;
+    return gcal.Event(
+      summary: item.title,
+      location: item.location,
+      description: 'HangTeendő alkalmazásból rögzítve.',
+      start: gcal.EventDateTime(
+        dateTime: item.when.toUtc(),
+        timeZone: 'Europe/Budapest',
+      ),
+      end: gcal.EventDateTime(
+        dateTime: end.toUtc(),
+        timeZone: 'Europe/Budapest',
+      ),
+      reminders: gcal.EventReminders(
+        useDefault: false,
+        overrides: [
+          gcal.EventReminder(method: 'popup', minutes: 120),
+          if (minutesDayBefore > 120)
+            gcal.EventReminder(method: 'popup', minutes: minutesDayBefore),
+        ],
+      ),
+    );
+  }
+
+  /// Meglévő esemény frissítése módosításkor. Ha az update hibázik
+  /// (pl. az eseményt közben törölték), törlés+újra létrehozásra vált.
+  /// Visszatérés: az érvényes eseményazonosító, vagy null hiba esetén.
+  Future<String?> updateEvent(TodoItem item) async {
+    final eventId = item.calendarEventId;
+    if (eventId == null) return insertEvent(item);
+    if (_account == null && !await signInSilently()) {
+      _recordSync(false, 'Nincs csatlakoztatott Google-fiók.');
+      return null;
+    }
+    final client = await _signIn.authenticatedClient();
+    if (client == null) {
+      _recordSync(false, 'A Google-hitelesítés nem sikerült.');
+      return null;
+    }
+    try {
+      final updated = await gcal.CalendarApi(client)
+          .events
+          .update(_buildEvent(item), 'primary', eventId);
+      _recordSync(true, '„${item.title}” frissült a Google Naptárban.');
+      return updated.id ?? eventId;
+    } catch (_) {
+      await deleteEvent(eventId);
+      return insertEvent(item);
     }
   }
 

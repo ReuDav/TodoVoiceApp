@@ -35,6 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _error;
   bool _calendarConnected = false;
   bool _analyzing = false;
+  bool _speechBusy = false;
 
   @override
   void initState() {
@@ -49,6 +50,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _load() async {
+    // Hangfelismerő előinicializálása (engedéllyel), hogy az első
+    // gombnyomásra már induljon a felvétel.
+    _speech.init();
     await _notifications.init();
     final items = await _storage.load();
     final connected = await _calendar.signInSilently();
@@ -80,15 +84,21 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ---- Bevitel ---------------------------------------------------------
   Future<void> _toggleListening() async {
+    if (_speechBusy) return; // dupla koppintás ne indítson/leállítson
     if (_listening) {
-      await _speech.stop();
+      // Manuális leállítás: a szolgáltatás final eredményként kézbesíti
+      // a felismert szöveget, azt elemezzük (nem itt, különben dupla).
       setState(() => _listening = false);
-      if (_heard.trim().isNotEmpty) _analyze(_heard);
+      await _speech.stop();
       return;
     }
+    _speechBusy = true;
+    // Azonnal hallgató állapot, még az indítás előtt: a köztes
+    // státuszok (offline hiba → online fallback) nem állítják le.
     setState(() {
       _error = null;
       _heard = '';
+      _listening = true;
     });
     try {
       await _speech.listen(
@@ -108,16 +118,9 @@ class _HomeScreenState extends State<HomeScreen> {
           });
           _toast(message, seconds: 6);
         },
-        onStatus: (status) {
-          if (!mounted) return;
-          if ((status == 'done' || status == 'notListening') &&
-              !_speech.isListening) {
-            setState(() => _listening = false);
-          }
-        },
       );
-      if (mounted) setState(() => _listening = true);
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _listening = false;
         _error = e is StateError
@@ -125,6 +128,8 @@ class _HomeScreenState extends State<HomeScreen> {
             : 'A hangfelismerés nem indult el. Ellenőrizd a '
                 'mikrofonengedélyt, vagy írd be a teendőt.';
       });
+    } finally {
+      _speechBusy = false;
     }
   }
 
@@ -269,12 +274,92 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _editItem(TodoItem item) async {
+    final edited = await Navigator.of(context).push<TodoItem>(
+      MaterialPageRoute(builder: (_) => ConfirmScreen.edit(item)),
+    );
+    if (edited == null || !mounted) return;
+    setState(() =>
+        _items = _items.map((i) => i.id == edited.id ? edited : i).toList());
+    await _persist();
+    // Emlékeztetők újraütemezése az új időpontra/helyszínre.
+    await _notifications.scheduleFor(edited);
+    _toast('Módosítva: ${edited.title}');
+    if (_calendarConnected) {
+      final eventId = edited.calendarEventId != null
+          ? await _calendar.updateEvent(edited)
+          : await _calendar.insertEvent(edited);
+      if (!mounted) return;
+      setState(() {
+        _items = _items
+            .map((i) => i.id == edited.id
+                ? TodoItem(
+                    id: i.id,
+                    title: i.title,
+                    when: i.when,
+                    location: i.location,
+                    done: i.done,
+                    syncState: eventId != null
+                        ? SyncState.synced
+                        : SyncState.syncFailed,
+                    calendarEventId: eventId ?? i.calendarEventId,
+                    originalText: i.originalText,
+                  )
+                : i)
+            .toList();
+      });
+      await _persist();
+      _toast(
+        eventId != null
+            ? 'A Google Naptár esemény is frissült.'
+            : 'A naptár frissítése nem sikerült: '
+                '${_calendar.lastError ?? 'ismeretlen hiba'}',
+        seconds: 6,
+      );
+    }
+  }
+
+  /// Kártya menü: módosítás és törlés minden teendő-kártyán.
+  Widget _itemMenu(TodoItem item) {
+    return PopupMenuButton<String>(
+      tooltip: 'Teendő műveletei',
+      icon: const Icon(Icons.more_vert, size: 20),
+      onSelected: (value) {
+        if (value == 'edit') _editItem(item);
+        if (value == 'delete') _confirmDelete(item);
+      },
+      itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: 'edit',
+          child: Row(children: [
+            Icon(Icons.edit_outlined, size: 20),
+            SizedBox(width: 12),
+            Text('Módosítás'),
+          ]),
+        ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: Row(children: [
+            Icon(Icons.delete_outline, size: 20, color: AppTokens.danger),
+            SizedBox(width: 12),
+            Text('Törlés', style: TextStyle(color: AppTokens.danger)),
+          ]),
+        ),
+      ],
+    );
+  }
+
   Future<void> _confirmDelete(TodoItem item) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Teendő törlése'),
-        content: Text('Törlöd ezt a teendőt: „${item.title}”?'),
+        content: Text(
+          'Törlöd ezt a teendőt: „${item.title}”?\n'
+          'Az emlékeztetők'
+          '${item.calendarEventId != null ? ' és a Google Naptár esemény' : ''}'
+          ' is törlődnek. 5 másodpercig visszavonható.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -584,6 +669,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: const Icon(Icons.check_circle_outline, size: 20),
               ),
             ),
+            _itemMenu(item),
           ]),
         ],
       ),
@@ -650,6 +736,7 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
+            onTap: () => _editItem(item),
             onLongPress: () => _confirmDelete(item),
             borderRadius: BorderRadius.circular(AppTokens.radiusCard),
             child: Padding(
@@ -737,6 +824,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
+                    _itemMenu(item),
                   ],
                 ),
               ),

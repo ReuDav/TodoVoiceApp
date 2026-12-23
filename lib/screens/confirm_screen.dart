@@ -12,7 +12,26 @@ import '../widgets/motion.dart';
 /// A bizonytalan mezőket jelöljük, nem rejtjük el.
 class ConfirmScreen extends StatefulWidget {
   final ParsedTodo parsed;
-  const ConfirmScreen({super.key, required this.parsed});
+
+  /// Szerkesztéskor a meglévő teendő: az id, kész állapot és a naptár-
+  /// esemény azonosítója megmarad.
+  final TodoItem? existing;
+  const ConfirmScreen({super.key, required this.parsed, this.existing});
+
+  factory ConfirmScreen.edit(TodoItem item) => ConfirmScreen(
+        existing: item,
+        parsed: ParsedTodo(
+          title: item.title,
+          when: item.when,
+          location: item.location,
+          dateAssumed: false,
+          timeAssumed: false,
+          locationUncertain: false,
+          originalText: item.originalText,
+        ),
+      );
+
+  bool get isEdit => existing != null;
 
   @override
   State<ConfirmScreen> createState() => _ConfirmScreenState();
@@ -73,13 +92,28 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     });
   }
 
+  /// Nagyobb, kényelmesebb választó: felnagyított szöveg a dialógusban.
+  Widget _bigPicker(BuildContext context, Widget? child) {
+    final mq = MediaQuery.of(context);
+    return MediaQuery(
+      data: mq.copyWith(
+        textScaler: mq.textScaler.clamp(minScaleFactor: 1.25),
+      ),
+      child: child!,
+    );
+  }
+
   Future<void> _pickDate() async {
+    final now = DateTime.now();
     final d = await showDatePicker(
       context: context,
-      initialDate: _when,
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+      initialDate: _when.isBefore(now.subtract(const Duration(days: 1)))
+          ? now
+          : _when,
+      firstDate: now.subtract(const Duration(days: 365)),
+      lastDate: now.add(const Duration(days: 365 * 3)),
       locale: const Locale('hu'),
+      builder: _bigPicker,
     );
     if (d != null) {
       setState(() => _when =
@@ -91,6 +125,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     final t = await showTimePicker(
       context: context,
       initialTime: TimeOfDay.fromDateTime(_when),
+      builder: _bigPicker,
     );
     if (t != null) {
       setState(() => _when =
@@ -101,11 +136,15 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
   Future<void> _save() async {
     if (_title.text.trim().isEmpty) return;
     setState(() => _saving = true);
+    final existing = widget.existing;
     final item = TodoItem(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       title: _title.text.trim(),
       when: _when,
       location: _location.text.trim().isEmpty ? null : _location.text.trim(),
+      done: existing?.done ?? false,
+      syncState: existing?.syncState ?? SyncState.localOnly,
+      calendarEventId: existing?.calendarEventId,
       originalText: widget.parsed.originalText,
     );
     // Morfolás: gomb → pipa, kész 300 ms alatt.
@@ -141,7 +180,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Teendő ellenőrzése'),
+        title: Text(widget.isEdit ? 'Teendő módosítása' : 'Teendő ellenőrzése'),
         backgroundColor: Colors.transparent,
         elevation: 0,
       ),
@@ -149,42 +188,73 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           children: [
-            Text('Ezt értettem', style: theme.textTheme.labelSmall),
-            const SizedBox(height: 8),
-            Text('„${p.originalText}”', style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 24),
+            if (!widget.isEdit && p.originalText.isNotEmpty) ...[
+              Text('Ezt értettem', style: theme.textTheme.labelSmall),
+              const SizedBox(height: 8),
+              Text('„${p.originalText}”', style: theme.textTheme.bodyMedium),
+              const SizedBox(height: 24),
+            ],
             Text('Teendő', style: theme.textTheme.labelSmall),
             const SizedBox(height: 8),
-            SizedBox(
-              height: 56,
-              child: TextField(
-                controller: _title,
-                style: const TextStyle(fontSize: 16),
-                decoration: const InputDecoration(
-                  hintText: 'Pl. Fogorvos',
-                ),
+            TextField(
+              controller: _title,
+              style: const TextStyle(fontSize: 16),
+              textAlignVertical: TextAlignVertical.center,
+              decoration: const InputDecoration(
+                hintText: 'Pl. Fogorvos',
+                constraints: BoxConstraints(minHeight: 56),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               ),
             ),
             const SizedBox(height: 24),
             Text('Mikor', style: theme.textTheme.labelSmall),
             const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _pickDate,
-                  icon: const Icon(Icons.calendar_today_outlined, size: 20),
-                  label: Text(df.format(_when), maxLines: 1, overflow: TextOverflow.ellipsis),
+            // Teljes dátum, nagy érintőfelület, tördelődő felirat:
+            // nem vágódik „2026.…”-ra nagy betűnél sem.
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _pickDate,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(64),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.calendar_today_outlined, size: 24),
+                label: Text(
+                  df.format(_when),
+                  style: const TextStyle(fontSize: 18),
+                  textAlign: TextAlign.center,
                 ),
               ),
-              const SizedBox(width: 16),
-              OutlinedButton.icon(
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
                 onPressed: _pickTime,
-                icon: const Icon(Icons.schedule_outlined, size: 20),
-                label: Text(tf.format(_when),
-                    style: const TextStyle(
-                        fontFeatures: [FontFeature.tabularFigures()])),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(64),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.schedule_outlined, size: 24),
+                label: Text(
+                  tf.format(_when),
+                  style: const TextStyle(
+                    fontSize: 20,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
               ),
-            ]),
+            ),
             if (p.dateAssumed)
               _uncertainNote(
                   'A dátumot nem mondtad ki, ezért ezt feltételeztem. Javítsd, ha nem jó.'),
@@ -194,31 +264,39 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
             const SizedBox(height: 24),
             Text('Hol', style: theme.textTheme.labelSmall),
             const SizedBox(height: 8),
-            SizedBox(
-              height: 56,
-              child: TextField(
-                controller: _location,
-                focusNode: _locationFocus,
-                onChanged: _onLocationChanged,
-                style: const TextStyle(fontSize: 16),
-                decoration: InputDecoration(
-                  hintText: p.location == null
-                      ? 'Hol lesz? Kezdj el gépelni…'
-                      : 'Pl. Dunakeszi',
-                  prefixIcon: const Icon(Icons.place_outlined, size: 20),
-                  helperText: p.location == null
-                      ? 'A helyszínt nem hallottam ki, add meg itt.'
-                      : null,
-                  enabledBorder: p.location == null
-                      ? OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide(
-                              color: theme.colorScheme.primary, width: 1.5),
-                        )
-                      : null,
-                ),
+            // A segítő szöveg a mezőn kívül van: a fix 56px-es dobozban
+            // a helperText összeszorította a mezőt, a hint kilógott felül.
+            TextField(
+              controller: _location,
+              focusNode: _locationFocus,
+              onChanged: _onLocationChanged,
+              style: const TextStyle(fontSize: 16),
+              textAlignVertical: TextAlignVertical.center,
+              decoration: InputDecoration(
+                hintText: p.location == null
+                    ? 'Hol lesz? Kezdj el gépelni…'
+                    : 'Pl. Dunakeszi',
+                prefixIcon: const Icon(Icons.place_outlined, size: 20),
+                constraints: const BoxConstraints(minHeight: 56),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                enabledBorder: p.location == null && !widget.isEdit
+                    ? OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(
+                            color: theme.colorScheme.primary, width: 1.5),
+                      )
+                    : null,
               ),
             ),
+            if (p.location == null && !widget.isEdit)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  'A helyszínt nem hallottam ki, add meg itt.',
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
             if (_suggestions.isNotEmpty) ...[
               const SizedBox(height: 8),
               Card(
@@ -255,8 +333,11 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
                   duration: Motion.dur(context, Motion.standard),
                   child: _saved
                       ? const Icon(Icons.check, key: ValueKey('check'))
-                      : const Text('Teendő mentése',
-                          key: ValueKey('label')),
+                      : Text(
+                          widget.isEdit
+                              ? 'Módosítás mentése'
+                              : 'Teendő mentése',
+                          key: const ValueKey('label')),
                 ),
               ),
             ),
