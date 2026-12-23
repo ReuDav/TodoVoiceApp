@@ -1,0 +1,92 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hangteendo/parser/hu_parser.dart';
+
+void main() {
+  final parser = HuTodoParser();
+  // 2026. december 23. szerda, 14:00
+  final now = DateTime(2026, 12, 23, 14, 0);
+
+  group('HuTodoParser', () {
+    test('holnap délután 3-kor fogorvos Dunakeszin', () {
+      final r = parser.parse('holnap délután 3-kor fogorvos Dunakeszin',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 24, 15, 0));
+      expect(r.location, 'Dunakeszi');
+      expect(r.title.toLowerCase(), contains('fogorvos'));
+      expect(r.dateAssumed, isFalse);
+      expect(r.timeAssumed, isFalse);
+    });
+
+    test('pénteken 10 órakor meeting az irodában', () {
+      final r = parser.parse('pénteken 10 órakor meeting az irodában',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 25, 10, 0));
+      expect(r.location, 'Iroda');
+      expect(r.title.toLowerCase(), contains('meeting'));
+    });
+
+    test('december 28-án 18:30-kor vacsora anyuéknál Budapesten', () {
+      final r = parser.parse(
+          'december 28-án 18:30-kor vacsora anyuéknál Budapesten',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 28, 18, 30));
+      expect(r.location, isNotNull);
+      expect(r.title.toLowerCase(), contains('vacsora'));
+    });
+
+    test('ma este hétkor edzés', () {
+      final r = parser.parse('ma este hétkor edzés', now: now);
+      expect(r.when, DateTime(2026, 12, 23, 19, 0));
+      expect(r.title.toLowerCase(), contains('edzés'));
+    });
+
+    test('holnapután reggel 8-kor vonat Szegeden', () {
+      final r = parser.parse('holnapután reggel 8-kor vonat Szegeden',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 25, 8, 0));
+      expect(r.location, 'Szeged');
+    });
+
+    test('fél négykor telefonhívás', () {
+      final r = parser.parse('holnap fél négykor telefonhívás', now: now);
+      expect(r.when, DateTime(2026, 12, 24, 15, 30));
+    });
+
+    test('délben ebéd otthon', () {
+      final r = parser.parse('holnap délben ebéd otthon', now: now);
+      expect(r.when, DateTime(2026, 12, 24, 12, 0));
+      expect(r.location, 'Otthon');
+    });
+
+    test('csak teendő: dátum és idő feltételezett', () {
+      final r = parser.parse('bevásárlás', now: now);
+      expect(r.dateAssumed, isTrue);
+      expect(r.timeAssumed, isTrue);
+      expect(r.when.hour, 9);
+      // 14:00-kor a mai 9:00 már elmúlt, ezért holnap.
+      expect(r.when.day, 24);
+    });
+
+    test('jövő héten pénteken 9 órakor prezentáció', () {
+      final r = parser.parse('jövő héten pénteken 9 órakor prezentáció',
+          now: now);
+      // 2026. dec. 23. szerda; jövő hét péntek = jan. 1.
+      expect(r.when, DateTime(2027, 1, 1, 9, 0));
+    });
+
+    test('szombaton 11 órakor piac Debrecenben', () {
+      final r = parser.parse('szombaton 11 órakor piac Debrecenben',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 26, 11, 0));
+      expect(r.location, 'Debrecen');
+    });
+
+    test('emlékeztess töltelékszó eltávolítva', () {
+      final r = parser.parse(
+          'emlékeztess holnap 10 órakor hogy felhívjam anyát',
+          now: now);
+      expect(r.when, DateTime(2026, 12, 24, 10, 0));
+      expect(r.title.toLowerCase(), isNot(contains('emlékeztess')));
+    });
+  });
+}
