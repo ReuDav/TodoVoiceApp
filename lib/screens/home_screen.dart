@@ -274,20 +274,24 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (!_calendarConnected) ...[
                     const SizedBox(height: 16),
                     AppCard(
-                      child: Row(children: [
-                        Expanded(
-                          child: Text(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
                             'A teendők helyben mentve vannak. '
                             'Google Naptárba is kerüljenek?',
                             style: theme.textTheme.bodyMedium,
                           ),
-                        ),
-                        const SizedBox(width: 16),
-                        OutlinedButton(
-                          onPressed: _connectCalendar,
-                          child: const Text('Naptár csatlakoztatása'),
-                        ),
-                      ]),
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              onPressed: _connectCalendar,
+                              child: const Text('Csatlakoztatás'),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                   const SizedBox(height: 24),
