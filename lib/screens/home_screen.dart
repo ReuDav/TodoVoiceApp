@@ -585,7 +585,11 @@ class _HomeScreenState extends State<HomeScreen> {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
       const SizedBox(width: 8),
-      Text(label, style: theme.textTheme.bodyMedium),
+      Flexible(
+        child: Text(label,
+            style: theme.textTheme.bodyMedium,
+            overflow: TextOverflow.ellipsis),
+      ),
     ]);
   }
 
