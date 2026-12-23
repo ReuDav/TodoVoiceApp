@@ -28,8 +28,16 @@ class CalendarService {
     return _account != null;
   }
 
+  String? lastError;
+
   Future<bool> signIn() async {
-    _account = await _signIn.signIn();
+    try {
+      _account = await _signIn.signIn();
+      lastError = _account == null ? 'A bejelentkezés megszakadt.' : null;
+    } catch (e) {
+      _account = null;
+      lastError = e.toString();
+    }
     return _account != null;
   }
 

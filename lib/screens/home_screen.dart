@@ -141,7 +141,7 @@ class _HomeScreenState extends State<HomeScreen> {
       SnackBar(
         content: Text(ok
             ? 'Google Naptár csatlakoztatva: ${_calendar.accountEmail}'
-            : 'A Google-bejelentkezés nem sikerült. A teendők helyben mentve vannak.'),
+            : 'A Google-bejelentkezés nem sikerült: ${_calendar.lastError ?? 'ismeretlen hiba'}'),
       ),
     );
     if (ok) {
