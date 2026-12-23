@@ -59,6 +59,8 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
   late bool _highPriority;
   late final TextEditingController _tags;
   late bool _geofence;
+  double? _geofenceLat;
+  double? _geofenceLng;
   bool _saving = false;
   bool _saved = false;
 
@@ -73,6 +75,8 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     _highPriority = widget.parsed.priority == TodoPriority.high;
     _tags = TextEditingController(text: widget.parsed.tags.join(', '));
     _geofence = widget.parsed.geofence;
+    _geofenceLat = widget.existing?.geofenceLat;
+    _geofenceLng = widget.existing?.geofenceLng;
   }
 
   @override
@@ -104,6 +108,8 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     _debounce?.cancel();
     _searchSeq++;
     setState(() {
+      _geofenceLat = s.lat;
+      _geofenceLng = s.lng;
       _location.text = s.label;
       _location.selection =
           TextSelection.collapsed(offset: s.label.length);
@@ -175,8 +181,8 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
           .toList(),
       audioPath: widget.audioPath,
       geofence: _geofence,
-      geofenceLat: existing?.geofenceLat,
-      geofenceLng: existing?.geofenceLng,
+      geofenceLat: _geofenceLat,
+      geofenceLng: _geofenceLng,
     );
     // Morfolás: gomb → pipa, kész 300 ms alatt.
     setState(() {

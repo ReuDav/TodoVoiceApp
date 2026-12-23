@@ -99,14 +99,16 @@ class RecurrenceRule {
 class ReminderOptions {
   static const dayBeforeEvening = -1;
   static const defaults = [dayBeforeEvening, 120];
-  static const choices = [dayBeforeEvening, 120, 30, 10];
+  static const choices = [1440, dayBeforeEvening, 120, 60, 30, 10, 0];
 
   static String label(int minutes) => switch (minutes) {
+        1440 => '1 nappal előtte',
         dayBeforeEvening => 'Előző este 20:00',
         120 => '2 órával előtte',
         60 => '1 órával előtte',
         30 => '30 perccel előtte',
         10 => '10 perccel előtte',
+        0 => 'Időpontban',
         _ => '$minutes perccel előtte',
       };
 

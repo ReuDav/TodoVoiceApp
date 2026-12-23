@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:home_widget/home_widget.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/audio_note.dart';
 import '../services/calendar.dart';
@@ -88,6 +89,63 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     await WidgetSync.update(_items);
     await _geofence.watch(_items);
+    await _maybeShowWhatsNew();
+  }
+
+  static const appVersion = '1.1.0';
+
+  Future<void> _maybeShowWhatsNew() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString('whats_new_seen') == appVersion || !mounted) return;
+    await prefs.setString('whats_new_seen', appVersion);
+    if (mounted) await _whatsNewDialog();
+  }
+
+  Future<void> _whatsNewDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Újdonságok — HangTeendő $appVersion'),
+        content: const SingleChildScrollView(
+          child: Text(
+            '• Új lila logó: hangsávokból pipa\n'
+            '• Whisper beszédfelismerés eszközön (magyar+angol) — '
+            'első mikrofonnyomásra tölti le a modellt\n'
+            '• Ismétlődő teendők („minden hétfőn…”)\n'
+            '• Widgetek kicsi/közepes/nagy — a „Widget” gombbal '
+            'vagy Niagara: óra hosszan nyomva → Add custom widget\n'
+            '• Naptár-nézet, prioritás és címkék\n'
+            '• Emlékeztetők: 1 nappal előtte, előző este, 2 óra, '
+            '1 óra, 30/10 perc, időpontban\n'
+            '• Megosztás fogadása más appból (Megosztás → HangTeendőbe)\n'
+            '• Helyszínjavaslat kiválasztásakor helyalapú '
+            'emlékeztető koordinátákkal\n'
+            '• Hangjegyzet visszajátszása a kártyán (Whisper módban)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Rendben'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pinWidget() async {
+    try {
+      await HomeWidget.requestPinWidget(
+        qualifiedAndroidName:
+            'hu.david.hangteendo.HangTeendoWidgetMedium',
+      );
+      _toast('Ha nem jelent meg választó: Niagara → óra hosszan '
+          'nyomva → Add custom widget → HangTeendő. '
+          'Ingyenes Niagarában 1 widget fér ki.');
+    } catch (_) {
+      _toast('Niagara: nyomd hosszan az órát → Add custom widget → '
+          'HangTeendő.');
+    }
   }
 
   Future<void> _persist() async {
@@ -705,7 +763,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 style: theme.textTheme.titleLarge),
                             const SizedBox(height: 4),
                             Text(
-                              'Mondd be a teendőt, beteszem időbe és térbe.',
+                              'Mondd be a teendőt, beteszem időbe és térbe. '
+                              'v$appVersion',
                               style: theme.textTheme.bodyMedium,
                             ),
                           ],
@@ -754,6 +813,42 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 16),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    ActionChip(
+                      avatar: const Icon(Icons.calendar_month_outlined,
+                          size: 18),
+                      label: const Text('Naptár'),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => CalendarScreen(
+                            items: _items,
+                            onTapItem: (item) {
+                              Navigator.of(context).pop();
+                              _editItem(item);
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.widgets_outlined, size: 18),
+                      label: const Text('Widget hozzáadása'),
+                      onPressed: _pinWidget,
+                    ),
+                    ActionChip(
+                      avatar: const Icon(Icons.new_releases_outlined,
+                          size: 18),
+                      label: const Text('Újdonságok'),
+                      onPressed: _whatsNewDialog,
+                    ),
+                    ActionChip(
+                      avatar:
+                          const Icon(Icons.settings_outlined, size: 18),
+                      label: const Text('Beállítások'),
+                      onPressed: _settingsDialog,
+                    ),
+                  ]),
                   const SizedBox(height: 16),
                   _calendarStatusCard(theme),
                   const SizedBox(height: 24),

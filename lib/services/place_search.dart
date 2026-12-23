@@ -10,7 +10,12 @@ class PlaceSuggestion {
   /// Teljes cím a javaslatlista második sorába.
   final String detail;
 
-  const PlaceSuggestion({required this.label, required this.detail});
+  /// Koordináták a helyalapú emlékeztetőhöz (ha a kereső adta).
+  final double? lat;
+  final double? lng;
+
+  const PlaceSuggestion(
+      {required this.label, required this.detail, this.lat, this.lng});
 }
 
 /// Helyszín-autocomplete Magyarországra, OpenStreetMap Nominatim alapján.
@@ -61,7 +66,12 @@ class PlaceSearchService {
             ? '$name, $settlement'
             : name;
         if (out.any((s) => s.label == label)) continue;
-        out.add(PlaceSuggestion(label: label, detail: display));
+        out.add(PlaceSuggestion(
+            label: label,
+            detail: display,
+            lat: double.tryParse('${item['lat'] ?? ''}'),
+            lng: double.tryParse('${item['lon'] ?? ''}'),
+          ));
       }
       return out;
     } catch (_) {
