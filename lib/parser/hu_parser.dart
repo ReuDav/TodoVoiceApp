@@ -79,6 +79,44 @@ class HuTodoParser {
     'repülőtéren': 'Repülőtér',
     'pályaudvaron': 'Pályaudvar',
     'állomáson': 'Állomás',
+    'fogorvosnál': 'Fogorvos',
+    'fogorvoshoz': 'Fogorvos',
+    'orvosnál': 'Orvos',
+    'orvoshoz': 'Orvos',
+    'háziorvosnál': 'Háziorvos',
+    'állatorvosnál': 'Állatorvos',
+    'pszichológusnál': 'Pszichológus',
+    'fodrásznál': 'Fodrász',
+    'autószerelőnél': 'Autószerelő',
+    'szerelőnél': 'Szerelő',
+    'ügyvédnél': 'Ügyvéd',
+    'közjegyzőnél': 'Közjegyző',
+    'önkormányzatnál': 'Önkormányzat',
+    'iskolába': 'Iskola',
+    'óvodában': 'Óvoda',
+    'óvodába': 'Óvoda',
+    'egyetemen': 'Egyetem',
+    'egyetemre': 'Egyetem',
+    'templomban': 'Templom',
+    'moziban': 'Mozi',
+    'színházban': 'Színház',
+    'étteremben': 'Étterem',
+    'kávézóban': 'Kávézó',
+    'gyógyszertárban': 'Gyógyszertár',
+    'gyógyszertárba': 'Gyógyszertár',
+    'postán': 'Posta',
+    'postára': 'Posta',
+    'bankban': 'Bank',
+    'könyvtárban': 'Könyvtár',
+    'uszodában': 'Uszoda',
+    'konditeremben': 'Konditerem',
+    'parkban': 'Park',
+    'piacon': 'Piac',
+    'temetőben': 'Temető',
+    'rendőrségen': 'Rendőrség',
+    'bevásárlóközpontban': 'Bevásárlóközpont',
+    'plázában': 'Pláza',
+    'plázába': 'Pláza',
   };
 
   static const _fillers = [
@@ -287,51 +325,86 @@ class HuTodoParser {
     }
 
     // ---- Helyszín ------------------------------------------------------
-    // Ismert kifejezések először.
-    for (final e in _knownPlaces.entries) {
-      m = RegExp('\\b${RegExp.escape(e.key)}\\b').firstMatch(work);
-      if (m != null) {
-        location = e.value;
-        cut(m);
-        break;
-      }
+    // Cím-szerű minta: „Fő utca 12", „Kossuth tér 3. alatt",
+    // „Petőfi Sándor utcában 5", opcionális település előtte/utána.
+    m = RegExp(
+            r'\b([\p{L}][\p{L}\-]*(?:\s+[\p{L}][\p{L}\-]*){0,2}\s+(?:utca|utcában|utcába|út|úton|útján|tér|téren|térre|körút|körúton|sétány|sétányon|köz|közben|rakpart|rakparton)(?:\s+\d{1,4}(?:\s*[/\-]\s*[\p{L}\d]{1,3})?\.?)?(?:\s+(?:alatt|szám alatt))?)\b',
+            unicode: true)
+        .firstMatch(work);
+    if (m != null && RegExp(r'\d|utca|tér|körút|sétány|rakpart|köz').hasMatch(m.group(1)!)) {
+      var addr = _restoreCase(original, m.group(1)!);
+      addr = addr
+          .replaceAll(RegExp(r'\butcában\b', caseSensitive: false), 'utca')
+          .replaceAll(RegExp(r'\butcába\b', caseSensitive: false), 'utca')
+          .replaceAll(RegExp(r'\btéren\b', caseSensitive: false), 'tér')
+          .replaceAll(RegExp(r'\btérre\b', caseSensitive: false), 'tér')
+          .replaceAll(RegExp(r'\búton\b', caseSensitive: false), 'út')
+          .replaceAll(RegExp(r'\bkörúton\b', caseSensitive: false), 'körút')
+          .replaceAll(RegExp(r'\bsétányon\b', caseSensitive: false), 'sétány')
+          .replaceAll(RegExp(r'\brakparton\b', caseSensitive: false), 'rakpart')
+          .replaceAll(RegExp(r'\s+alatt$'), '');
+      location = addr[0].toUpperCase() + addr.substring(1);
+      locationUncertain = true;
+      cut(m);
     }
-    // „X utcában / X téren / X úton” jellegű címek.
+
+    // Összetett hely: „Budapesten a Mammutban", „Dunakeszin a rendelőben".
     if (location == null) {
       m = RegExp(
-              r'\b([\p{L}][\p{L}\-]*\s+(?:utcában|utcába|téren|térre|úton|útján|körúton|sétányon))\b',
+              r'\b([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|n))\s+(?:a|az)\s+([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|nál|nél|hoz|hez|höz))\b',
               unicode: true)
           .firstMatch(work);
       if (m != null) {
-        location = _restoreCase(original, m.group(1)!);
-        locationUncertain = true;
-        cut(m);
+        final cityTok = _restoreCase(original, m.group(1)!);
+        final citySuffix = _placeSuffix(m.group(1)!);
+        final innerTok = _restoreCase(original, m.group(2)!);
+        final innerSuffix = _placeSuffix(m.group(2)!);
+        if (citySuffix != null && innerSuffix != null) {
+          final city = _stripSuffixDisplay(cityTok, citySuffix);
+          var inner = _knownPlaces[m.group(2)] ??
+              _stripSuffixDisplay(innerTok, innerSuffix);
+          inner = inner[0].toUpperCase() + inner.substring(1);
+          location = '$city, $inner';
+          locationUncertain = cityTok[0] == cityTok[0].toLowerCase();
+          cut(m);
+        }
       }
     }
-    // Helynév helyhatározó raggal: Dunakeszin, Budapesten, Szegeden,
-    // Debrecenben, anyuéknál-típus. Csak akkor, ha az eredetiben
-    // nagybetűvel kezdődik (tulajdonnév), vagy -nál/-nél a rag.
+
+    // Ismert kifejezések; ha mellette település is szerepel
+    // („anyuéknál Budapesten"), azt is hozzávesszük és kivágjuk.
     if (location == null) {
-      final tokenRe = RegExp(r'[\p{L}][\p{L}\-]*', unicode: true);
-      for (final t in tokenRe.allMatches(work)) {
-        final token = t.group(0)!;
-        if (token.length < 5) continue;
-        final suffix = _placeSuffix(token);
-        if (suffix == null) continue;
-        final stem = token.substring(0, token.length - suffix.length);
-        if (stem.length < 3) continue;
-        final restored = _restoreCase(original, token);
-        final isProper = restored.isNotEmpty &&
-            restored[0] == restored[0].toUpperCase() &&
-            restored[0] != restored[0].toLowerCase();
-        final strongSuffix =
-            suffix == 'nál' || suffix == 'nél' || suffix == 'ban' || suffix == 'ben';
-        if (isProper || strongSuffix) {
-          location = _stripSuffixDisplay(restored, suffix);
-          locationUncertain = !isProper;
-          work = work.replaceRange(t.start, t.end, ' ');
+      for (final e in _knownPlaces.entries) {
+        m = RegExp('\\b${RegExp.escape(e.key)}\\b').firstMatch(work);
+        if (m != null) {
+          location = e.value;
+          cut(m);
+          final city = _takeProperPlace(work, original);
+          if (city != null) {
+            location = '$location, ${city.$1}';
+            work = work.replaceRange(city.$2, city.$3, ' ');
+          }
           break;
         }
+      }
+    }
+
+    // Helynév helyhatározó raggal: Dunakeszin, Budapesten, Szegeden,
+    // Debrecenben, fogorvoshoz-típus.
+    if (location == null) {
+      final found = _takeProperPlace(work, original, allowCommon: true);
+      if (found != null) {
+        location = found.$1;
+        locationUncertain = found.$4;
+        work = work.replaceRange(found.$2, found.$3, ' ');
+      }
+    }
+    // Cím mellé település, ha külön szerepelt („Dunakeszin, Fő utca 12").
+    if (location != null && RegExp(r'\d').hasMatch(location)) {
+      final city = _takeProperPlace(work, original);
+      if (city != null && !location.contains(city.$1)) {
+        location = '${city.$1}, $location';
+        work = work.replaceRange(city.$2, city.$3, ' ');
       }
     }
 
@@ -362,6 +435,42 @@ class HuTodoParser {
       int.tryParse(s) ?? _numberWords[s] ?? 9;
 
   DateTime _dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  /// Tulajdonnév jellegű, ragos helynév keresése a szövegben.
+  /// Vissza: (megjelenítendő név, kezdőindex, végindex, bizonytalan-e).
+  (String, int, int, bool)? _takeProperPlace(String work, String original,
+      {bool allowCommon = false}) {
+    final tokenRe = RegExp(r'[\p{L}][\p{L}\-]*', unicode: true);
+    for (final t in tokenRe.allMatches(work)) {
+      final token = t.group(0)!;
+      if (token.length < 5) continue;
+      if (_knownPlaces.containsKey(token)) continue;
+      final suffix = _placeSuffix(token);
+      if (suffix == null) continue;
+      final stem = token.substring(0, token.length - suffix.length);
+      if (stem.length < 3) continue;
+      final restored = _restoreCase(original, token);
+      final isProper = restored.isNotEmpty &&
+          restored[0] == restored[0].toUpperCase() &&
+          restored[0] != restored[0].toLowerCase();
+      final strongSuffix = suffix == 'nál' ||
+          suffix == 'nél' ||
+          suffix == 'hoz' ||
+          suffix == 'hez' ||
+          suffix == 'höz' ||
+          suffix == 'ban' ||
+          suffix == 'ben';
+      if (isProper || (allowCommon && strongSuffix)) {
+        return (
+          _stripSuffixDisplay(restored, suffix),
+          t.start,
+          t.end,
+          !isProper
+        );
+      }
+    }
+    return null;
+  }
 
   /// Helyhatározó rag felismerése; a rag alakját adja vissza vagy null-t.
   String? _placeSuffix(String token) {

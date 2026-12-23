@@ -88,5 +88,63 @@ void main() {
       expect(r.when, DateTime(2026, 12, 24, 10, 0));
       expect(r.title.toLowerCase(), isNot(contains('emlékeztess')));
     });
+    test('intézmény: holnap 9 órakor kontroll fogorvosnál', () {
+      final r = parser.parse('holnap 9 órakor kontroll fogorvosnál', now: now);
+      expect(r.location, 'Fogorvos');
+      expect(r.title.toLowerCase(), contains('kontroll'));
+      expect(r.title.toLowerCase(), isNot(contains('fogorvosnál')));
+    });
+
+    test('orvoshoz, iskolában, munkahelyen', () {
+      expect(parser.parse('holnap 8 órakor megyek orvoshoz', now: now).location,
+          'Orvos');
+      expect(
+          parser.parse('holnap 8 órakor szülői iskolában', now: now).location,
+          'Iskola');
+      expect(
+          parser.parse('holnap 8 órakor értekezlet munkahelyen', now: now)
+              .location,
+          'Munkahely');
+    });
+
+    test('cím házszámmal: Fő utca 12', () {
+      final r = parser.parse(
+          'holnap 10 órakor csomagfelvétel Dunakeszin, Fő utca 12',
+          now: now);
+      expect(r.location, contains('Fő utca 12'));
+      expect(r.location, contains('Dunakeszi'));
+      expect(r.title.toLowerCase(), isNot(contains('fő utca')));
+    });
+
+    test('összetett hely: Budapesten a Mammutban', () {
+      final r = parser.parse(
+          'szombaton 11 órakor találkozó Budapesten a Mammutban',
+          now: now);
+      expect(r.location, 'Budapest, Mammut');
+      expect(r.title.toLowerCase(), contains('találkozó'));
+      expect(r.title.toLowerCase(), isNot(contains('mammut')));
+    });
+
+    test('anyuéknál településsel együtt', () {
+      final r = parser.parse(
+          'december 28-án 18:30-kor vacsora anyuéknál Budapesten',
+          now: now);
+      expect(r.location, 'Anyuéknál, Budapest');
+    });
+
+    test('ragos helynevek: -hoz, -nál, -ben', () {
+      expect(parser.parse('holnap 9 órakor utazás Szegedhez', now: now).location,
+          'Szeged');
+      expect(parser.parse('holnap 9 órakor ebéd Kovácséknál', now: now).location,
+          'Kovácséknál');
+      expect(parser.parse('holnap 9 órakor konferencia Debrecenben', now: now)
+          .location, 'Debrecen');
+    });
+
+    test('helyszín nélkül location null', () {
+      final r = parser.parse('holnap 9 órakor bevásárlás', now: now);
+      expect(r.location, isNull);
+    });
+
   });
 }

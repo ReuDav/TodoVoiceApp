@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../models/todo_item.dart';
 import '../parser/hu_parser.dart';
+import '../services/place_search.dart';
 import '../widgets/motion.dart';
 
 /// Megerősítő képernyő: a felismert mezők szerkeszthetők mentés előtt.
@@ -18,6 +21,11 @@ class ConfirmScreen extends StatefulWidget {
 class _ConfirmScreenState extends State<ConfirmScreen> {
   late final TextEditingController _title;
   late final TextEditingController _location;
+  final _locationFocus = FocusNode();
+  final _placeSearch = PlaceSearchService();
+  Timer? _debounce;
+  List<PlaceSuggestion> _suggestions = const [];
+  int _searchSeq = 0;
   late DateTime _when;
   bool _saving = false;
   bool _saved = false;
@@ -33,8 +41,36 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
   @override
   void dispose() {
     _title.dispose();
+    _debounce?.cancel();
     _location.dispose();
+    _locationFocus.dispose();
     super.dispose();
+  }
+
+
+  void _onLocationChanged(String value) {
+    _debounce?.cancel();
+    if (value.trim().length < 3) {
+      setState(() => _suggestions = const []);
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 400), () async {
+      final seq = ++_searchSeq;
+      final results = await _placeSearch.search(value);
+      if (!mounted || seq != _searchSeq) return;
+      setState(() => _suggestions = results);
+    });
+  }
+
+  void _pickSuggestion(PlaceSuggestion s) {
+    _debounce?.cancel();
+    _searchSeq++;
+    setState(() {
+      _location.text = s.label;
+      _location.selection =
+          TextSelection.collapsed(offset: s.label.length);
+      _suggestions = const [];
+    });
   }
 
   Future<void> _pickDate() async {
@@ -162,12 +198,46 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
               height: 56,
               child: TextField(
                 controller: _location,
+                focusNode: _locationFocus,
+                onChanged: _onLocationChanged,
                 style: const TextStyle(fontSize: 16),
-                decoration: const InputDecoration(
-                  hintText: 'Pl. Dunakeszi',
+                decoration: InputDecoration(
+                  hintText: p.location == null
+                      ? 'Hol lesz? Kezdj el gépelni…'
+                      : 'Pl. Dunakeszi',
+                  prefixIcon: const Icon(Icons.place_outlined, size: 20),
+                  helperText: p.location == null
+                      ? 'A helyszínt nem hallottam ki, add meg itt.'
+                      : null,
+                  enabledBorder: p.location == null
+                      ? OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(
+                              color: theme.colorScheme.primary, width: 1.5),
+                        )
+                      : null,
                 ),
               ),
             ),
+            if (_suggestions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Card(
+                margin: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (final s in _suggestions)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.place_outlined, size: 20),
+                        title: Text(s.label),
+                        subtitle: Text(s.detail,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: () => _pickSuggestion(s),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             if (p.locationUncertain)
               _uncertainNote(
                   'A helyszínt csak következtettem, ellenőrizd mentés előtt.'),
