@@ -34,6 +34,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _heard = '';
   String? _error;
   bool _calendarConnected = false;
+  bool _analyzing = false;
 
   @override
   void initState() {
@@ -61,10 +62,21 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _persist() => _storage.save(_items);
 
-  List<TodoItem> get _upcoming => _items
-      .where((i) => !i.done && i.when.isAfter(DateTime.now()))
-      .toList()
-    ..sort((a, b) => a.when.compareTo(b.when));
+  List<TodoItem> get _upcoming =>
+      _items.where((i) => !i.done && i.when.isAfter(DateTime.now())).toList()
+        ..sort((a, b) => a.when.compareTo(b.when));
+
+  void _toast(String message, {int seconds = 4}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: Duration(seconds: seconds),
+      ),
+    );
+  }
 
   // ---- Bevitel ---------------------------------------------------------
   Future<void> _toggleListening() async {
@@ -79,25 +91,54 @@ class _HomeScreenState extends State<HomeScreen> {
       _heard = '';
     });
     try {
-      await _speech.listen(onResult: (text, isFinal) {
-        if (!mounted) return;
-        setState(() => _heard = text);
-        if (isFinal) {
-          setState(() => _listening = false);
-          if (text.trim().isNotEmpty) _analyze(text);
-        }
-      });
-      setState(() => _listening = true);
-    } catch (_) {
+      await _speech.listen(
+        onResult: (text, isFinal) {
+          if (!mounted) return;
+          setState(() => _heard = text);
+          if (isFinal) {
+            setState(() => _listening = false);
+            if (text.trim().isNotEmpty) _analyze(text);
+          }
+        },
+        onError: (message) {
+          if (!mounted) return;
+          setState(() {
+            _listening = false;
+            _error = message;
+          });
+          _toast(message, seconds: 6);
+        },
+        onStatus: (status) {
+          if (!mounted) return;
+          if ((status == 'done' || status == 'notListening') &&
+              !_speech.isListening) {
+            setState(() => _listening = false);
+          }
+        },
+      );
+      if (mounted) setState(() => _listening = true);
+    } catch (e) {
       setState(() {
         _listening = false;
-        _error =
-            'A hangfelismerés nem indult el. Ellenőrizd a mikrofonengedélyt, vagy írd be a teendőt.';
+        _error = e is StateError
+            ? e.message
+            : 'A hangfelismerés nem indult el. Ellenőrizd a '
+                'mikrofonengedélyt, vagy írd be a teendőt.';
       });
     }
   }
 
   Future<void> _analyze(String text) async {
+    if (_analyzing) return;
+    _analyzing = true;
+    try {
+      await _analyzeInner(text);
+    } finally {
+      _analyzing = false;
+    }
+  }
+
+  Future<void> _analyzeInner(String text) async {
     final parsed = _parser.parse(text);
     final item = await Navigator.of(context).push<TodoItem>(
       MaterialPageRoute(builder: (_) => ConfirmScreen(parsed: parsed)),
@@ -108,17 +149,23 @@ class _HomeScreenState extends State<HomeScreen> {
     await _notifications.scheduleFor(item);
     _textController.clear();
     setState(() => _heard = '');
-    _syncToCalendar(item);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Mentve: ${item.title}')),
-    );
+    _toast('Mentve a telefonra: ${item.title}');
+    await _syncToCalendar(item);
   }
 
-  Future<void> _syncToCalendar(TodoItem item) async {
-    if (!_calendarConnected) return;
+  Future<bool> _syncToCalendar(TodoItem item, {bool notify = true}) async {
+    if (!_calendarConnected) {
+      if (notify) {
+        _toast(
+          'Naptárba nem került be: nincs csatlakoztatva a Google Naptár. '
+          'A teendő a telefonon mentve van.',
+          seconds: 6,
+        );
+      }
+      return false;
+    }
     final eventId = await _calendar.insertEvent(item);
-    if (!mounted) return;
+    if (!mounted) return eventId != null;
     setState(() {
       _items = _items
           .map((i) => i.id == item.id
@@ -131,23 +178,48 @@ class _HomeScreenState extends State<HomeScreen> {
           .toList();
     });
     await _persist();
+    if (notify) {
+      final df = DateFormat('MMMM d. HH:mm', 'hu_HU');
+      _toast(
+        eventId != null
+            ? 'Bekerült a Google Naptárba: ${item.title}, '
+                '${df.format(item.when)}'
+            : 'Naptárba nem került be: '
+                '${_calendar.lastError ?? 'ismeretlen hiba'}',
+        seconds: 6,
+      );
+    }
+    return eventId != null;
   }
 
   Future<void> _connectCalendar() async {
     final ok = await _calendar.signIn();
     if (!mounted) return;
     setState(() => _calendarConnected = ok);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(ok
-            ? 'Google Naptár csatlakoztatva: ${_calendar.accountEmail}'
-            : 'A Google-bejelentkezés nem sikerült: ${_calendar.lastError ?? 'ismeretlen hiba'}'),
-      ),
+    _toast(
+      ok
+          ? 'Google Naptár csatlakoztatva: ${_calendar.accountEmail}'
+          : 'A Google-bejelentkezés nem sikerült: '
+              '${_calendar.lastError ?? 'ismeretlen hiba'}',
+      seconds: 6,
     );
     if (ok) {
-      for (final item in _items.where(
-          (i) => !i.done && i.syncState != SyncState.synced)) {
-        await _syncToCalendar(item);
+      final pending = _items
+          .where((i) => !i.done && i.syncState != SyncState.synced)
+          .toList();
+      var synced = 0;
+      for (final item in pending) {
+        if (await _syncToCalendar(item, notify: false)) synced++;
+      }
+      if (pending.isNotEmpty) {
+        _toast(
+          synced == pending.length
+              ? 'Szinkron kész: $synced teendő bekerült a Google Naptárba.'
+              : 'Szinkron: $synced/${pending.length} teendő került be a '
+                  'Google Naptárba. Hiba: '
+                  '${_calendar.lastError ?? 'ismeretlen'}',
+          seconds: 6,
+        );
       }
     }
   }
@@ -192,8 +264,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     final reason = await controller.closed;
-    if (reason != SnackBarClosedReason.action &&
-        item.calendarEventId != null) {
+    if (reason != SnackBarClosedReason.action && item.calendarEventId != null) {
       await _calendar.deleteEvent(item.calendarEventId!);
     }
   }
@@ -211,8 +282,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(
-                foregroundColor: AppTokens.danger),
+            style: TextButton.styleFrom(foregroundColor: AppTokens.danger),
             child: const Text('Teendő törlése'),
           ),
         ],
@@ -271,29 +341,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                   ),
-                  if (!_calendarConnected) ...[
-                    const SizedBox(height: 16),
-                    AppCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'A teendők helyben mentve vannak. '
-                            'Google Naptárba is kerüljenek?',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 16),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton(
-                              onPressed: _connectCalendar,
-                              child: const Text('Csatlakoztatás'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  const SizedBox(height: 16),
+                  _calendarStatusCard(theme),
                   const SizedBox(height: 24),
                   if (_error != null) ...[
                     AppCard(
@@ -365,9 +414,8 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(width: 16),
               // Egy primary akció: a mikrofon. Morfolás: mic → stop → pipa.
               Tooltip(
-                message: _listening
-                    ? 'Felvétel leállítása'
-                    : 'Teendő bemondása',
+                message:
+                    _listening ? 'Felvétel leállítása' : 'Teendő bemondása',
                 child: PressScale(
                   onTap: _toggleListening,
                   child: FilledButton(
@@ -396,6 +444,61 @@ class _HomeScreenState extends State<HomeScreen> {
             ]),
           ]),
         ),
+      ),
+    );
+  }
+
+  Widget _calendarStatusCard(ThemeData theme) {
+    final syncedCount =
+        _items.where((i) => i.syncState == SyncState.synced).length;
+    final tf = DateFormat('HH:mm', 'hu_HU');
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(
+              _calendarConnected
+                  ? Icons.event_available_outlined
+                  : Icons.event_busy_outlined,
+              size: 20,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _calendarConnected
+                    ? 'Google Naptár csatlakoztatva: '
+                        '${_calendar.accountEmail ?? ''}'
+                    : 'Google Naptár nincs csatlakoztatva',
+                style: theme.textTheme.bodyLarge,
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+            _calendarConnected
+                ? 'Szinkronizált teendők: $syncedCount'
+                    '${_calendar.lastSyncAt != null ? ' · Utolsó szinkron: ${tf.format(_calendar.lastSyncAt!)} (${_calendar.lastSyncOk == true ? 'sikeres' : 'sikertelen'})' : ''}'
+                : 'A teendők helyben mentve vannak. '
+                    'Google Naptárba is kerüljenek?',
+            style: theme.textTheme.bodyMedium,
+          ),
+          if (_calendarConnected && _calendar.lastSyncMessage != null) ...[
+            const SizedBox(height: 4),
+            Text(_calendar.lastSyncMessage!, style: theme.textTheme.bodyMedium),
+          ],
+          if (!_calendarConnected) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: _connectCalendar,
+                child: const Text('Csatlakoztatás'),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -494,8 +597,8 @@ class _HomeScreenState extends State<HomeScreen> {
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 24),
-        child: const Icon(Icons.delete_outline,
-            size: 24, color: AppTokens.danger),
+        child:
+            const Icon(Icons.delete_outline, size: 24, color: AppTokens.danger),
       ),
       onDismissed: (_) => _deleteWithUndo(item),
       child: InkWell(
@@ -528,8 +631,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     if (item.location != null)
-                      Text(item.location!,
-                          style: theme.textTheme.bodyMedium),
+                      Text(item.location!, style: theme.textTheme.bodyMedium),
                     const SizedBox(height: 4),
                     _syncBadge(theme, item),
                   ],
@@ -547,9 +649,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: IconButton(
                   onPressed: () => _toggleDone(item),
                   icon: Icon(
-                    item.done
-                        ? Icons.check_circle
-                        : Icons.check_circle_outline,
+                    item.done ? Icons.check_circle : Icons.check_circle_outline,
                     size: 20,
                     color: item.done
                         ? theme.colorScheme.primary

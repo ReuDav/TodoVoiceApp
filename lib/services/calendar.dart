@@ -19,11 +19,24 @@ class CalendarService {
   bool get isSignedIn => _account != null;
   String? get accountEmail => _account?.email;
 
+  /// Utolsó szinkronkísérlet ideje és eredménye a státuszkártyához.
+  DateTime? lastSyncAt;
+  bool? lastSyncOk;
+  String? lastSyncMessage;
+
+  void _recordSync(bool ok, String message) {
+    lastSyncAt = DateTime.now();
+    lastSyncOk = ok;
+    lastSyncMessage = message;
+    lastError = ok ? null : message;
+  }
+
   Future<bool> signInSilently() async {
     try {
       _account = await _signIn.signInSilently();
-    } catch (_) {
+    } catch (e) {
       _account = null;
+      lastError = e.toString();
     }
     return _account != null;
   }
@@ -49,9 +62,15 @@ class CalendarService {
   /// Esemény létrehozása az elsődleges naptárban.
   /// Visszatérési érték: az esemény azonosítója, vagy null hiba esetén.
   Future<String?> insertEvent(TodoItem item) async {
-    if (_account == null && !await signInSilently()) return null;
+    if (_account == null && !await signInSilently()) {
+      _recordSync(false, 'Nincs csatlakoztatott Google-fiók.');
+      return null;
+    }
     final client = await _signIn.authenticatedClient();
-    if (client == null) return null;
+    if (client == null) {
+      _recordSync(false, 'A Google-hitelesítés nem sikerült.');
+      return null;
+    }
     try {
       final api = gcal.CalendarApi(client);
       final end = item.when.add(const Duration(hours: 1));
@@ -80,14 +99,15 @@ class CalendarService {
           overrides: [
             gcal.EventReminder(method: 'popup', minutes: 120),
             if (minutesDayBefore > 120)
-              gcal.EventReminder(
-                  method: 'popup', minutes: minutesDayBefore),
+              gcal.EventReminder(method: 'popup', minutes: minutesDayBefore),
           ],
         ),
       );
       final created = await api.events.insert(event, 'primary');
+      _recordSync(true, '„${item.title}” bekerült a Google Naptárba.');
       return created.id;
-    } catch (_) {
+    } catch (e) {
+      _recordSync(false, e.toString());
       return null;
     }
   }
