@@ -3,4 +3,5 @@
     <string name="widget_small_desc">Mikrofon és a következő teendő ideje</string>
     <string name="widget_medium_desc">A következő 3 teendő</string>
     <string name="widget_large_desc">Mai teendők listája mikrofonnal</string>
+    <string name="widget_strip_desc">Következő teendő egy sorban, mikrofon gombbal</string>
 </resources>

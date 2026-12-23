@@ -44,6 +44,18 @@ class HangTeendoWidgetSmall : HangTeendoWidgetBase() {
     }
 }
 
+/** Sáv: egy sor, Niagara keskeny widgethelyére. */
+class HangTeendoWidgetStrip : HangTeendoWidgetBase() {
+    override val layoutId = R.layout.widget_strip
+    override fun bind(views: RemoteViews, data: SharedPreferences) {
+        val time = data.getString("next_time", "") ?: ""
+        val title = data.getString("next_title", "Nincs teendő") ?: "Nincs teendő"
+        views.setTextViewText(
+            R.id.widget_title,
+            if (time.isEmpty() || time == "—") title else "$time · $title")
+    }
+}
+
 /** Közepes: következő 3 teendő. */
 class HangTeendoWidgetMedium : HangTeendoWidgetBase() {
     override val layoutId = R.layout.widget_medium

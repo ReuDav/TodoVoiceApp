@@ -92,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await _maybeShowWhatsNew();
   }
 
-  static const appVersion = '1.1.0';
+  static const appVersion = '1.1.1';
 
   Future<void> _maybeShowWhatsNew() async {
     final prefs = await SharedPreferences.getInstance();
@@ -137,7 +137,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await HomeWidget.requestPinWidget(
         qualifiedAndroidName:
-            'hu.david.hangteendo.HangTeendoWidgetMedium',
+            'hu.david.hangteendo.HangTeendoWidgetStrip',
       );
       _toast('Ha nem jelent meg választó: Niagara → óra hosszan '
           'nyomva → Add custom widget → HangTeendő. '
