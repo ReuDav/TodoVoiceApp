@@ -173,7 +173,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
                 child: OutlinedButton.icon(
                   onPressed: _pickDate,
                   icon: const Icon(Icons.calendar_today_outlined, size: 20),
-                  label: Text(df.format(_when)),
+                  label: Text(df.format(_when), maxLines: 1, overflow: TextOverflow.ellipsis),
                 ),
               ),
               const SizedBox(width: 16),

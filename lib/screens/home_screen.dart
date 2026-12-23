@@ -472,6 +472,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         '${_calendar.accountEmail ?? ''}'
                     : 'Google Naptár nincs csatlakoztatva',
                 style: theme.textTheme.bodyLarge,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ]),
@@ -483,10 +485,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 : 'A teendők helyben mentve vannak. '
                     'Google Naptárba is kerüljenek?',
             style: theme.textTheme.bodyMedium,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
           ),
           if (_calendarConnected && _calendar.lastSyncMessage != null) ...[
             const SizedBox(height: 4),
-            Text(_calendar.lastSyncMessage!, style: theme.textTheme.bodyMedium),
+            Text(_calendar.lastSyncMessage!,
+                style: theme.textTheme.bodyMedium,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis),
           ],
           if (!_calendarConnected) ...[
             const SizedBox(height: 16),
@@ -542,20 +549,27 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 4),
           Text(df.format(item.when), style: theme.textTheme.bodyMedium),
           const SizedBox(height: 16),
-          Text(item.title, style: theme.textTheme.titleLarge),
+          Text(item.title,
+              style: theme.textTheme.titleLarge,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis),
           if (item.location != null) ...[
             const SizedBox(height: 8),
-            Row(children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Icon(Icons.place_outlined,
                   size: 20, color: theme.colorScheme.onSurfaceVariant),
               const SizedBox(width: 8),
-              Text(item.location!, style: theme.textTheme.bodyLarge),
+              Expanded(
+                child: Text(item.location!,
+                    style: theme.textTheme.bodyLarge,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
+              ),
             ]),
           ],
           const SizedBox(height: 16),
           Row(children: [
-            _syncBadge(theme, item),
-            const Spacer(),
+            Flexible(child: _syncBadge(theme, item)),
             Tooltip(
               message: 'Teendő elküldése üzenetben',
               child: IconButton(
@@ -587,81 +601,146 @@ class _HomeScreenState extends State<HomeScreen> {
       const SizedBox(width: 8),
       Flexible(
         child: Text(label,
-            style: theme.textTheme.bodyMedium,
-            overflow: TextOverflow.ellipsis),
+            style: theme.textTheme.bodyMedium, overflow: TextOverflow.ellipsis),
       ),
     ]);
   }
 
+  /// Teendő-kártya. A kész állapot ugyanaz a kártyaforma, csak
+  /// kevésbé kiemelt: halványabb felület, piros áthúzott cím,
+  /// smooth (250–300 ms ease-out) átmenettel.
   Widget _todoRow(ThemeData theme, TodoItem item) {
     final df = DateFormat('MMM d. HH:mm', 'hu_HU');
+    final scheme = theme.colorScheme;
+    final done = item.done;
+    final doneRed = theme.brightness == Brightness.dark
+        ? const Color(0xFFF87171)
+        : AppTokens.danger;
+    final muted = scheme.onSurfaceVariant.withValues(alpha: done ? 0.55 : 1.0);
+    final duration = Motion.dur(context, Motion.done);
     return Dismissible(
       key: ValueKey(item.id),
       direction: DismissDirection.endToStart,
       background: Container(
         alignment: Alignment.centerRight,
+        margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.only(right: 24),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        ),
         child:
             const Icon(Icons.delete_outline, size: 24, color: AppTokens.danger),
       ),
       onDismissed: (_) => _deleteWithUndo(item),
-      child: InkWell(
-        onLongPress: () => _confirmDelete(item),
-        borderRadius: BorderRadius.circular(AppTokens.radiusField),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 72,
-                child: Text(
-                  df.format(item.when),
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
+      child: AnimatedContainer(
+        duration: duration,
+        curve: Motion.curve,
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(
+          color: done
+              ? scheme.surfaceContainerHighest.withValues(alpha: 0.45)
+              : scheme.surface,
+          borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+          border: Border.all(
+            color: scheme.outline.withValues(alpha: done ? 0.5 : 1.0),
+            width: 1,
+          ),
+          boxShadow: done ? const [] : AppTokens.shadowCard,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onLongPress: () => _confirmDelete(item),
+            borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+            child: Padding(
+              padding: const EdgeInsets.all(AppTokens.spaceM),
+              child: AnimatedOpacity(
+                duration: duration,
+                curve: Motion.curve,
+                opacity: done ? 0.75 : 1.0,
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      item.title,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        decoration:
-                            item.done ? TextDecoration.lineThrough : null,
+                    SizedBox(
+                      width: 76,
+                      child: AnimatedDefaultTextStyle(
+                        duration: duration,
+                        curve: Motion.curve,
+                        style: (theme.textTheme.bodyMedium ?? const TextStyle())
+                            .copyWith(
+                          color: muted,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                        child: Text(df.format(item.when),
+                            maxLines: 2, overflow: TextOverflow.ellipsis),
                       ),
                     ),
-                    if (item.location != null)
-                      Text(item.location!, style: theme.textTheme.bodyMedium),
-                    const SizedBox(height: 4),
-                    _syncBadge(theme, item),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          AnimatedDefaultTextStyle(
+                            duration: duration,
+                            curve: Motion.curve,
+                            style:
+                                (theme.textTheme.bodyLarge ?? const TextStyle())
+                                    .copyWith(
+                              color: done ? doneRed : scheme.onSurface,
+                              decoration: done
+                                  ? TextDecoration.lineThrough
+                                  : TextDecoration.none,
+                              decorationColor: doneRed,
+                              decorationThickness: 2,
+                            ),
+                            child: Text(item.title,
+                                maxLines: 3, overflow: TextOverflow.ellipsis),
+                          ),
+                          if (item.location != null)
+                            AnimatedDefaultTextStyle(
+                              duration: duration,
+                              curve: Motion.curve,
+                              style: (theme.textTheme.bodyMedium ??
+                                      const TextStyle())
+                                  .copyWith(color: muted),
+                              child: Text(item.location!,
+                                  maxLines: 2, overflow: TextOverflow.ellipsis),
+                            ),
+                          const SizedBox(height: 4),
+                          _syncBadge(theme, item),
+                        ],
+                      ),
+                    ),
+                    Tooltip(
+                      message: 'Teendő elküldése üzenetben',
+                      child: IconButton(
+                        onPressed: () => _share.shareViaMessenger(item),
+                        icon: const Icon(Icons.send_outlined, size: 20),
+                      ),
+                    ),
+                    Tooltip(
+                      message: done ? 'Visszanyitás' : 'Késznek jelölés',
+                      child: IconButton(
+                        onPressed: () => _toggleDone(item),
+                        icon: AnimatedSwitcher(
+                          duration: duration,
+                          transitionBuilder: (child, anim) =>
+                              ScaleTransition(scale: anim, child: child),
+                          child: Icon(
+                            done
+                                ? Icons.check_circle
+                                : Icons.check_circle_outline,
+                            key: ValueKey(done),
+                            size: 20,
+                            color: done ? doneRed : muted,
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
-              Tooltip(
-                message: 'Teendő elküldése üzenetben',
-                child: IconButton(
-                  onPressed: () => _share.shareViaMessenger(item),
-                  icon: const Icon(Icons.send_outlined, size: 20),
-                ),
-              ),
-              Tooltip(
-                message: item.done ? 'Visszanyitás' : 'Késznek jelölés',
-                child: IconButton(
-                  onPressed: () => _toggleDone(item),
-                  icon: Icon(
-                    item.done ? Icons.check_circle : Icons.check_circle_outline,
-                    size: 20,
-                    color: item.done
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),

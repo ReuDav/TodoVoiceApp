@@ -35,26 +35,73 @@ class ParsedTodo {
 
 class HuTodoParser {
   static const _months = {
-    'január': 1, 'február': 2, 'március': 3, 'április': 4, 'május': 5,
-    'június': 6, 'július': 7, 'augusztus': 8, 'szeptember': 9,
-    'október': 10, 'november': 11, 'december': 12,
+    'január': 1,
+    'február': 2,
+    'március': 3,
+    'április': 4,
+    'május': 5,
+    'június': 6,
+    'július': 7,
+    'augusztus': 8,
+    'szeptember': 9,
+    'október': 10,
+    'november': 11,
+    'december': 12,
   };
 
   static const _weekdays = {
-    'hétfő': DateTime.monday, 'hétfőn': DateTime.monday,
-    'kedd': DateTime.tuesday, 'kedden': DateTime.tuesday,
-    'szerda': DateTime.wednesday, 'szerdán': DateTime.wednesday,
-    'csütörtök': DateTime.thursday, 'csütörtökön': DateTime.thursday,
-    'péntek': DateTime.friday, 'pénteken': DateTime.friday,
-    'szombat': DateTime.saturday, 'szombaton': DateTime.saturday,
+    'hétfő': DateTime.monday,
+    'hétfőn': DateTime.monday,
+    'kedd': DateTime.tuesday,
+    'kedden': DateTime.tuesday,
+    'szerda': DateTime.wednesday,
+    'szerdán': DateTime.wednesday,
+    'csütörtök': DateTime.thursday,
+    'csütörtökön': DateTime.thursday,
+    'péntek': DateTime.friday,
+    'pénteken': DateTime.friday,
+    'szombat': DateTime.saturday,
+    'szombaton': DateTime.saturday,
     'vasárnap': DateTime.sunday,
   };
 
   static const _numberWords = {
-    'egy': 1, 'kettő': 2, 'két': 2, 'három': 3, 'négy': 4, 'öt': 5,
-    'hat': 6, 'hét': 7, 'nyolc': 8, 'kilenc': 9, 'tíz': 10,
-    'tizenegy': 11, 'tizenkettő': 12, 'tizenkét': 12,
+    'nulla': 0,
+    'egy': 1,
+    'kettő': 2,
+    'két': 2,
+    'három': 3,
+    'négy': 4,
+    'öt': 5,
+    'hat': 6,
+    'hét': 7,
+    'nyolc': 8,
+    'kilenc': 9,
+    'tíz': 10,
+    'tizenegy': 11,
+    'tizenkettő': 12,
+    'tizenkét': 12,
+    'tizenhárom': 13,
+    'tizennégy': 14,
+    'tizenöt': 15,
+    'tizenhat': 16,
+    'tizenhét': 17,
+    'tizennyolc': 18,
+    'tizenkilenc': 19,
+    'húsz': 20,
+    'huszonegy': 21,
+    'huszonkettő': 22,
+    'huszonkét': 22,
+    'huszonhárom': 23,
+    'huszonnégy': 24,
   };
+
+  /// Számjegy vagy számnév (leghosszabb alak elöl, hogy a „tizenkettő”
+  /// ne „tíz” + maradékként illeszkedjen).
+  static final _numAlt = (_numberWords.keys.toList()
+        ..sort((a, b) => b.length.compareTo(a.length)))
+      .join('|');
+  static final _numPattern = '(?:\\d{1,2}|$_numAlt)';
 
   /// Ismert helykifejezések: kulcs = keresett alak, érték = megjelenítendő.
   static const _knownPlaces = {
@@ -120,8 +167,17 @@ class HuTodoParser {
   };
 
   static const _fillers = [
-    'emlékeztess', 'emlékeztessél', 'tedd be', 'írd fel', 'írd be',
-    'jegyzeteld fel', 'kérlek', 'légy szíves', 'hogy', 'arra', 'azt',
+    'emlékeztess',
+    'emlékeztessél',
+    'tedd be',
+    'írd fel',
+    'írd be',
+    'jegyzeteld fel',
+    'kérlek',
+    'légy szíves',
+    'hogy',
+    'arra',
+    'azt',
   ];
 
   ParsedTodo parse(String input, {DateTime? now}) {
@@ -147,75 +203,110 @@ class HuTodoParser {
     }
 
     // ---- Időpont -------------------------------------------------------
-    // 18:30, 18.30, opcionális -kor/-ig végződéssel
-    var m = RegExp(r'\b(\d{1,2})[:.](\d{2})(?:-?(?:kor|ig))?\b').firstMatch(work);
+    // Minden felismert idő-kifejezést kivágunk a szövegből, hogy a címben
+    // soha ne maradjon benne. A sorrend: legkonkrétabb alak elöl.
+    // Opcionális napszak-előtaggal és -kor/-ig végződéssel, számjeggyel
+    // és szóalakkal is (egy..huszonnégy).
+    const partAlt = r'(?:reggel|délelőtt|délután|este|éjjel|hajnalban)';
+    const suffixAlt = r'(?:\s*-?\s*(?:kor|ig))?';
+
+    int applyPart(int h, String? part) {
+      if (part == null) return h;
+      if ((part == 'délután' || part == 'este') && h < 12) return h + 12;
+      if ((part == 'éjjel' || part == 'hajnalban') && h == 12) return 0;
+      if (part == 'délelőtt' && h == 12) return 12;
+      return h;
+    }
+
+    // 1) Óra:perc — 16:00-kor, 16.00, délután 4:30-kor, 4:30 délután
+    var m = RegExp(
+            '(?<![\\p{L}\\d])(?:($partAlt)\\s+)?(\\d{1,2})[:.](\\d{2})$suffixAlt'
+            '(?:\\s+($partAlt))?(?![\\p{L}\\d])',
+            unicode: true)
+        .firstMatch(work);
     if (m != null) {
-      hour = int.parse(m.group(1)!);
-      minute = int.parse(m.group(2)!);
+      hour = applyPart(int.parse(m.group(2)!), m.group(1) ?? m.group(4));
+      minute = int.parse(m.group(3)!);
       cut(m);
     }
-    // fél 4 / negyed 4 / háromnegyed 4 (számmal vagy szóval)
+    // 2) Fél/negyed/háromnegyed — fél 4-kor, délután fél négykor,
+    //    negyed öt, háromnegyed hatkor
     if (hour == null) {
       m = RegExp(
-              r'\b(háromnegyed|negyed|fél)\s+(\d{1,2}|egy|kettő|két|három|négy|öt|hat|hét|nyolc|kilenc|tíz|tizenegy|tizenkettő)(?:-?(?:kor|ig))?\b')
+              '(?<![\\p{L}\\d])(?:($partAlt)\\s+)?(háromnegyed|negyed|fél)\\s+'
+              '($_numPattern)$suffixAlt(?:\\s+($partAlt))?(?![\\p{L}\\d])',
+              unicode: true)
           .firstMatch(work);
       if (m != null) {
-        final base = _numValue(m.group(2)!);
-        final frac = m.group(1)!;
-        if (frac == 'fél') {
-          hour = base - 1;
-          minute = 30;
-        } else if (frac == 'negyed') {
-          hour = base - 1;
-          minute = 15;
-        } else {
-          hour = base - 1;
-          minute = 45;
-        }
-        // Napszak nélkül a „fél négy” a köznyelvben délután fél négy.
-        if (hour < 7 &&
-            !RegExp(r'\b(reggel|éjjel|hajnalban)\b').hasMatch(work)) {
+        final base = _numValue(m.group(3)!);
+        minute = switch (m.group(2)) { 'fél' => 30, 'negyed' => 15, _ => 45 };
+        hour = base - 1;
+        final part = m.group(1) ?? m.group(4);
+        if (part != null) {
+          // „délután fél négy” = 15:30; „reggel fél nyolc” = 7:30.
+          hour = applyPart(hour == 0 ? 12 : hour, part);
+          if ((part == 'délután' || part == 'este') && hour < 12) hour += 12;
+        } else if (hour < 7) {
+          // Napszak nélkül a „fél négy” a köznyelvben délután fél négy.
           hour += 12;
         }
         cut(m);
       }
     }
-    // napszak + óra: délután 3-kor, este hétkor, reggel 8 órakor
+    // 3) Napszak + óra — délután 4-kor, délután négykor, este 8,
+    //    reggel 7-kor, este nyolc órakor, délután négy órakor
     if (hour == null) {
       m = RegExp(
-              r'\b(reggel|délelőtt|délután|este|éjjel)\s+(\d{1,2}|egy|kettő|két|három|négy|öt|hat|hét|nyolc|kilenc|tíz|tizenegy|tizenkettő)(?:\s*óra(?:kor)?|-?(?:kor|ig))?\b')
+              '(?<![\\p{L}\\d])($partAlt)\\s+($_numPattern)'
+              '(?:\\s*óra(?:\\s*(?:kor|ig))?|\\s*-?\\s*(?:kor|ig)|h)?(?![\\p{L}\\d])',
+              unicode: true)
           .firstMatch(work);
       if (m != null) {
-        hour = _numValue(m.group(2)!);
-        final part = m.group(1)!;
-        if ((part == 'délután' || part == 'este') && hour < 12) hour += 12;
-        if (part == 'éjjel' && hour == 12) hour = 0;
+        hour = applyPart(_numValue(m.group(2)!), m.group(1));
         cut(m);
       }
     }
-    // sima óra: 3-kor, 15 órakor, hétkor
+    // 4) Óra perc — 16 óra 30 perckor, négy óra harminc perckor
     if (hour == null) {
       m = RegExp(
-              r'\b(\d{1,2})\s*(?:órakor|óra|-kor)\b|\b(egy|kettő|három|négy|öt|hat|hét|nyolc|kilenc|tíz|tizenegy|tizenkettő)kor\b')
+              '(?<![\\p{L}\\d])($_numPattern)\\s*óra\\s+($_numPattern)\\s*perc'
+              '(?:\\s*-?\\s*(?:kor|ig))?(?![\\p{L}\\d])',
+              unicode: true)
           .firstMatch(work);
       if (m != null) {
-        hour = m.group(1) != null
-            ? int.parse(m.group(1)!)
-            : _numValue(m.group(2)!);
+        hour = _numValue(m.group(1)!);
+        minute = _numValue(m.group(2)!);
         cut(m);
       }
     }
-    // délben / éjfélkor
+    // 5) Sima óra — 16 órakor, négy órakor, 16-kor, négykor, 16h-kor,
+    //    16h, tizenhat órakor, 16 óra
     if (hour == null) {
-      m = RegExp(r'\b(délben|éjfélkor|éjfél)\b').firstMatch(work);
+      m = RegExp(
+              '(?<![\\p{L}\\d])($_numPattern)'
+              '(?:\\s*órakor|\\s*óra|\\s*-\\s*kor|\\s+kor|kor|h\\s*-?\\s*kor|h)(?![\\p{L}\\d])',
+              unicode: true)
+          .firstMatch(work);
       if (m != null) {
-        hour = m.group(1) == 'délben' ? 12 : 0;
+        hour = _numValue(m.group(1)!);
         cut(m);
       }
     }
-    // napszak önmagában (délután → 15:00 feltételezés)
+    // 6) délben / éjfélkor / délután négykor-típusú maradék napszak
     if (hour == null) {
-      m = RegExp(r'\b(reggel|délelőtt|délután|este)\b').firstMatch(work);
+      m = RegExp(r'(?<![\p{L}\d])(délben|délkor|éjfélkor|éjfél)(?![\p{L}\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        hour = m.group(1)!.startsWith('dél') ? 12 : 0;
+        cut(m);
+      }
+    }
+    // 7) Napszak önmagában (délután → 15:00 feltételezés)
+    if (hour == null) {
+      m = RegExp(r'(?<![\p{L}\d])(reggel|délelőtt|délután|este)(?![\p{L}\d])',
+              unicode: true)
+          .firstMatch(work);
       if (m != null) {
         hour = switch (m.group(1)) {
           'reggel' => 8,
@@ -231,13 +322,36 @@ class HuTodoParser {
       hour = 9;
       timeAssumed = true;
     }
+    if (hour == 24) hour = 0;
     if (hour > 23) hour = 23;
+    if (minute > 59) minute = 59;
+
+    // Maradék idő-kifejezések kisöprése: ha a felhasználó kétszer mondta
+    // („délután 4-kor, 16 órakor”), a második se maradjon a címben.
+    final leftoverTime = RegExp(
+        '(?<![\\p{L}\\d])(?:$partAlt\\s+)?(?:háromnegyed|negyed|fél)\\s+$_numPattern'
+        '$suffixAlt(?![\\p{L}\\d])'
+        '|(?<![\\p{L}\\d])(?:$partAlt\\s+)?\\d{1,2}[:.]\\d{2}$suffixAlt(?![\\p{L}\\d])'
+        '|(?<![\\p{L}\\d])$partAlt\\s+$_numPattern'
+        '(?:\\s*óra(?:\\s*(?:kor|ig))?|\\s*-?\\s*(?:kor|ig)|h)?(?![\\p{L}\\d])'
+        '|(?<![\\p{L}\\d])$_numPattern\\s*óra(?:\\s+$_numPattern\\s*perc'
+        '(?:\\s*-?\\s*(?:kor|ig))?|\\s*(?:kor|ig))?(?![\\p{L}\\d])'
+        '|(?<![\\p{L}\\d])$_numPattern(?:\\s*-\\s*kor|kor|h\\s*-?\\s*kor)(?![\\p{L}\\d])'
+        '|(?<![\\p{L}\\d])(?:délben|délkor|éjfélkor)(?![\\p{L}\\d])',
+        unicode: true);
+    var guard = 0;
+    while (guard++ < 5) {
+      final lm = leftoverTime.firstMatch(work);
+      if (lm == null) break;
+      work = work.replaceRange(lm.start, lm.end, ' ');
+    }
 
     // ---- Dátum ---------------------------------------------------------
     // december 28-án / december 28. / 2026. december 28.
     final monthAlt = _months.keys.join('|');
     m = RegExp(
-            '\\b(?:(\\d{4})\\.?\\s+)?($monthAlt)\\s+(\\d{1,2})(?:\\.|-(?:án|én|a|e))?\\b')
+            '(?<![\\p{L}\\d])(?:(\\d{4})\\.?\\s+)?($monthAlt)\\s+(\\d{1,2})(?:\\.|-(?:án|én|a|e))?(?![\\p{L}\\d])',
+            unicode: true)
         .firstMatch(work);
     if (m != null) {
       final year = m.group(1) != null ? int.parse(m.group(1)!) : reference.year;
@@ -249,7 +363,9 @@ class HuTodoParser {
     }
     // 12.28. / 12.28-án
     if (date == null) {
-      m = RegExp(r'\b(\d{1,2})\.(\d{1,2})(?:\.|-(?:án|én))?\b')
+      m = RegExp(
+              r'(?<![\p{L}\d])(\d{1,2})\.(\d{1,2})(?:\.|-(?:án|én))?(?![\p{L}\d])',
+              unicode: true)
           .firstMatch(work);
       if (m != null) {
         final mo = int.parse(m.group(1)!);
@@ -271,7 +387,8 @@ class HuTodoParser {
         'ma': 0,
       };
       for (final e in rel.entries) {
-        m = RegExp('\\b${e.key}\\b').firstMatch(work);
+        m = RegExp('(?<![\\p{L}\\d])${e.key}(?![\\p{L}\\d])', unicode: true)
+            .firstMatch(work);
         if (m != null) {
           date = _dayStart(reference).add(Duration(days: e.value));
           cut(m);
@@ -282,9 +399,12 @@ class HuTodoParser {
     // hét napja, opcionális „jövő héten” előtaggal
     if (date == null) {
       var nextWeek = false;
-      final jovo = RegExp(r'\bjövő\s+héten\b').firstMatch(work);
+      final jovo =
+          RegExp(r'(?<![\p{L}\d])jövő\s+héten(?![\p{L}\d])', unicode: true)
+              .firstMatch(work);
       final wdAlt = _weekdays.keys.join('|');
-      m = RegExp('\\b($wdAlt)\\b').firstMatch(work);
+      m = RegExp('(?<![\\p{L}\\d])($wdAlt)(?![\\p{L}\\d])', unicode: true)
+          .firstMatch(work);
       if (m != null) {
         final target = _weekdays[m.group(1)]!;
         var delta = (target - reference.weekday) % 7;
@@ -294,8 +414,8 @@ class HuTodoParser {
           // a jövő hétre esik; különben +7 nap.
           if (delta == 0) delta = 7;
           final candidate = _dayStart(reference).add(Duration(days: delta));
-          final thisWeekEnd = _dayStart(reference)
-              .add(Duration(days: 7 - reference.weekday));
+          final thisWeekEnd =
+              _dayStart(reference).add(Duration(days: 7 - reference.weekday));
           date = candidate.isAfter(thisWeekEnd)
               ? candidate
               : candidate.add(const Duration(days: 7));
@@ -310,7 +430,9 @@ class HuTodoParser {
         }
         cut(m);
         if (nextWeek && jovo != null) {
-          final j2 = RegExp(r'\bjövő\s+héten\b').firstMatch(work);
+          final j2 =
+              RegExp(r'(?<![\p{L}\d])jövő\s+héten(?![\p{L}\d])', unicode: true)
+                  .firstMatch(work);
           if (j2 != null) cut(j2);
         }
       }
@@ -328,30 +450,153 @@ class HuTodoParser {
     // Cím-szerű minta: „Fő utca 12", „Kossuth tér 3. alatt",
     // „Petőfi Sándor utcában 5", opcionális település előtte/utána.
     m = RegExp(
-            r'\b([\p{L}][\p{L}\-]*(?:\s+[\p{L}][\p{L}\-]*){0,2}\s+(?:utca|utcában|utcába|út|úton|útján|tér|téren|térre|körút|körúton|sétány|sétányon|köz|közben|rakpart|rakparton)(?:\s+\d{1,4}(?:\s*[/\-]\s*[\p{L}\d]{1,3})?\.?)?(?:\s+(?:alatt|szám alatt))?)\b',
+            r'(?<![\p{L}\d])([\p{L}][\p{L}\-]*(?:\s+[\p{L}][\p{L}\-]*){0,2}\s+(?:utca|utcában|utcába|út|úton|útján|tér|téren|térre|körút|körúton|sétány|sétányon|köz|közben|rakpart|rakparton)(?:\s+\d{1,4}(?:\s*[/\-]\s*[\p{L}\d]{1,3})?\.?)?(?:\s+(?:alatt|szám alatt))?)(?![\p{L}\d])',
             unicode: true)
         .firstMatch(work);
-    if (m != null && RegExp(r'\d|utca|tér|körút|sétány|rakpart|köz').hasMatch(m.group(1)!)) {
+    if (m != null &&
+        RegExp(r'\d|utca|tér|körút|sétány|rakpart|köz').hasMatch(m.group(1)!)) {
       var addr = _restoreCase(original, m.group(1)!);
       addr = addr
-          .replaceAll(RegExp(r'\butcában\b', caseSensitive: false), 'utca')
-          .replaceAll(RegExp(r'\butcába\b', caseSensitive: false), 'utca')
-          .replaceAll(RegExp(r'\btéren\b', caseSensitive: false), 'tér')
-          .replaceAll(RegExp(r'\btérre\b', caseSensitive: false), 'tér')
-          .replaceAll(RegExp(r'\búton\b', caseSensitive: false), 'út')
-          .replaceAll(RegExp(r'\bkörúton\b', caseSensitive: false), 'körút')
-          .replaceAll(RegExp(r'\bsétányon\b', caseSensitive: false), 'sétány')
-          .replaceAll(RegExp(r'\brakparton\b', caseSensitive: false), 'rakpart')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])utcában(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'utca')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])utcába(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'utca')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])téren(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'tér')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])térre(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'tér')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])úton(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'út')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])körúton(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'körút')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])sétányon(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'sétány')
+          .replaceAll(
+              RegExp(r'(?<![\p{L}\d])rakparton(?![\p{L}\d])',
+                  caseSensitive: false, unicode: true),
+              'rakpart')
           .replaceAll(RegExp(r'\s+alatt$'), '');
       location = addr[0].toUpperCase() + addr.substring(1);
       locationUncertain = true;
       cut(m);
     }
 
+    // Település + helymegjelölés együtt: „Pesterzsébet városközpont”,
+    // „Budapest belváros”, „Dunakeszi központjában” — a teljes hely
+    // maradjon, ne csak a megjelölés.
+    if (location == null) {
+      const descriptors = [
+        'városközpont',
+        'bevásárlóközpont',
+        'vasútállomás',
+        'buszpályaudvar',
+        'buszmegálló',
+        'belváros',
+        'külváros',
+        'központ',
+        'főtér',
+        'pályaudvar',
+        'állomás',
+        'repülőtér',
+        'temető',
+        'kórház',
+        'rendelő',
+        'iskola',
+        'óvoda',
+        'egyetem',
+        'templom',
+        'mozi',
+        'színház',
+        'étterem',
+        'kávézó',
+        'gyógyszertár',
+        'könyvtár',
+        'uszoda',
+        'edzőterem',
+        'konditerem',
+        'pláza',
+        'piac',
+        'park',
+        'posta',
+        'bank',
+        'bolt',
+        'iroda',
+      ];
+      final descAlt = descriptors.join('|');
+      // „Pesterzsébet városközpont” / „Pesterzsébeten a városközpontban”
+      m = RegExp(
+              '(?<![\\p{L}\\d])([\\p{L}][\\p{L}\\-]*)\\s+(?:a\\s+|az\\s+)?'
+              '($descAlt)(ban|ben|ba|be|on|en|ön|nál|nél|hoz|hez|höz|ra|re|ról|ről)?(?![\\p{L}\\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        final cityTok = _restoreCase(original, m.group(1)!);
+        final isProper = cityTok.isNotEmpty &&
+            cityTok[0] == cityTok[0].toUpperCase() &&
+            cityTok[0] != cityTok[0].toLowerCase();
+        final suffix = _placeSuffix(m.group(1)!);
+        const strongDesc = {
+          'városközpont',
+          'belváros',
+          'külváros',
+          'központ',
+          'főtér',
+          'vasútállomás',
+          'buszpályaudvar',
+          'bevásárlóközpont',
+        };
+        // Gyenge megjelölésnél (piac, iskola) csak ragos alakkal vagy
+        // ragos településsel fogadjuk el, különben cím-szó lehet.
+        final descOk = strongDesc.contains(m.group(2)) ||
+            m.group(3) != null ||
+            suffix != null;
+        if (descOk && (isProper || suffix != null)) {
+          final city = suffix != null && !isProper
+              ? _stripSuffixDisplay(cityTok, suffix)
+              : (suffix != null
+                  ? _stripSuffixDisplay(cityTok, suffix)
+                  : cityTok);
+          location = '$city, ${m.group(2)}';
+          locationUncertain = !isProper;
+          cut(m);
+        }
+      }
+      // Fordított sorrend: „városközpont Pesterzsébeten”
+      if (location == null) {
+        m = RegExp(
+                '(?<![\\p{L}\\d])(városközpont|belváros|központ|főtér)(?:ban|ben|on|en|ön)?\\s+'
+                '([\\p{L}][\\p{L}\\-]*(?:ban|ben|on|en|ön|n))(?![\\p{L}\\d])',
+                unicode: true)
+            .firstMatch(work);
+        if (m != null) {
+          final cityTok = _restoreCase(original, m.group(2)!);
+          final suffix = _placeSuffix(m.group(2)!);
+          if (suffix != null) {
+            location = '${_stripSuffixDisplay(cityTok, suffix)}, ${m.group(1)}';
+            cut(m);
+          }
+        }
+      }
+    }
+
     // Összetett hely: „Budapesten a Mammutban", „Dunakeszin a rendelőben".
     if (location == null) {
       m = RegExp(
-              r'\b([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|n))\s+(?:a|az)\s+([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|nál|nél|hoz|hez|höz))\b',
+              r'(?<![\p{L}\d])([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|n))\s+(?:a|az)\s+([\p{L}][\p{L}\-]*(?:ban|ben|on|en|ön|nál|nél|hoz|hez|höz))(?![\p{L}\d])',
               unicode: true)
           .firstMatch(work);
       if (m != null) {
@@ -375,7 +620,9 @@ class HuTodoParser {
     // („anyuéknál Budapesten"), azt is hozzávesszük és kivágjuk.
     if (location == null) {
       for (final e in _knownPlaces.entries) {
-        m = RegExp('\\b${RegExp.escape(e.key)}\\b').firstMatch(work);
+        m = RegExp('(?<![\\p{L}\\d])${RegExp.escape(e.key)}(?![\\p{L}\\d])',
+                unicode: true)
+            .firstMatch(work);
         if (m != null) {
           location = e.value;
           cut(m);
@@ -411,7 +658,8 @@ class HuTodoParser {
     // ---- Cím tisztítása ------------------------------------------------
     var title = work.replaceAll(RegExp(r'\s+'), ' ').trim();
     for (final f in _fillers) {
-      title = title.replaceAll(RegExp('\\b$f\\b'), ' ');
+      title = title.replaceAll(
+          RegExp('(?<![\\p{L}\\d])$f(?![\\p{L}\\d])', unicode: true), ' ');
     }
     title = title
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -431,8 +679,7 @@ class HuTodoParser {
     );
   }
 
-  int _numValue(String s) =>
-      int.tryParse(s) ?? _numberWords[s] ?? 9;
+  int _numValue(String s) => int.tryParse(s) ?? _numberWords[s] ?? 9;
 
   DateTime _dayStart(DateTime d) => DateTime(d.year, d.month, d.day);
 
@@ -475,8 +722,25 @@ class HuTodoParser {
   /// Helyhatározó rag felismerése; a rag alakját adja vissza vagy null-t.
   String? _placeSuffix(String token) {
     const suffixes = [
-      'ban', 'ben', 'ból', 'ből', 'ról', 'ről', 'nál', 'nél',
-      'hoz', 'hez', 'höz', 'ba', 'be', 'ra', 're', 'on', 'en', 'ön', 'n',
+      'ban',
+      'ben',
+      'ból',
+      'ből',
+      'ról',
+      'ről',
+      'nál',
+      'nél',
+      'hoz',
+      'hez',
+      'höz',
+      'ba',
+      'be',
+      'ra',
+      're',
+      'on',
+      'en',
+      'ön',
+      'n',
     ];
     for (final s in suffixes) {
       if (token.endsWith(s) && token.length - s.length >= 3) {
@@ -484,8 +748,7 @@ class HuTodoParser {
         // (Dunakeszi-n, Budapest-en); mássalhangzós tőnél melléknév gyanús.
         if (s == 'n' || s == 'on' || s == 'en' || s == 'ön') {
           final stem = token.substring(0, token.length - s.length);
-          if (!RegExp(r'[aeiouöüáéíóőúű]$').hasMatch(stem) &&
-              s == 'n') {
+          if (!RegExp(r'[aeiouöüáéíóőúű]$').hasMatch(stem) && s == 'n') {
             continue;
           }
         }
