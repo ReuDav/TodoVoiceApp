@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../models/todo_item.dart';
 import '../parser/hu_parser.dart';
+import '../services/audio_note.dart';
 import '../services/place_search.dart';
 import '../widgets/motion.dart';
 
@@ -12,11 +13,12 @@ import '../widgets/motion.dart';
 /// A bizonytalan mezőket jelöljük, nem rejtjük el.
 class ConfirmScreen extends StatefulWidget {
   final ParsedTodo parsed;
+  final String? audioPath;
 
   /// Szerkesztéskor a meglévő teendő: az id, kész állapot és a naptár-
   /// esemény azonosítója megmarad.
   final TodoItem? existing;
-  const ConfirmScreen({super.key, required this.parsed, this.existing});
+  const ConfirmScreen({super.key, required this.parsed, this.existing, this.audioPath});
 
   factory ConfirmScreen.edit(TodoItem item) => ConfirmScreen(
         existing: item,
@@ -28,7 +30,13 @@ class ConfirmScreen extends StatefulWidget {
           timeAssumed: false,
           locationUncertain: false,
           originalText: item.originalText,
+          recurrence: item.recurrence,
+          reminders: item.reminders,
+          priority: item.priority,
+          tags: item.tags,
+          geofence: item.geofence,
         ),
+        audioPath: item.audioPath,
       );
 
   bool get isEdit => existing != null;
@@ -46,6 +54,11 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
   List<PlaceSuggestion> _suggestions = const [];
   int _searchSeq = 0;
   late DateTime _when;
+  RecurrenceRule? _recurrence;
+  late Set<int> _reminders;
+  late bool _highPriority;
+  late final TextEditingController _tags;
+  late bool _geofence;
   bool _saving = false;
   bool _saved = false;
 
@@ -55,6 +68,11 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     _title = TextEditingController(text: widget.parsed.title);
     _location = TextEditingController(text: widget.parsed.location ?? '');
     _when = widget.parsed.when;
+    _recurrence = widget.parsed.recurrence;
+    _reminders = {...widget.parsed.reminders};
+    _highPriority = widget.parsed.priority == TodoPriority.high;
+    _tags = TextEditingController(text: widget.parsed.tags.join(', '));
+    _geofence = widget.parsed.geofence;
   }
 
   @override
@@ -63,6 +81,7 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
     _debounce?.cancel();
     _location.dispose();
     _locationFocus.dispose();
+    _tags.dispose();
     super.dispose();
   }
 
@@ -146,6 +165,18 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
       syncState: existing?.syncState ?? SyncState.localOnly,
       calendarEventId: existing?.calendarEventId,
       originalText: widget.parsed.originalText,
+      recurrence: _recurrence,
+      reminders: _reminders.toList()..sort(),
+      priority: _highPriority ? TodoPriority.high : TodoPriority.normal,
+      tags: _tags.text
+          .split(',')
+          .map((t) => t.trim().toLowerCase())
+          .where((t) => t.isNotEmpty)
+          .toList(),
+      audioPath: widget.audioPath,
+      geofence: _geofence,
+      geofenceLat: existing?.geofenceLat,
+      geofenceLng: existing?.geofenceLng,
     );
     // Morfolás: gomb → pipa, kész 300 ms alatt.
     setState(() {
@@ -320,10 +351,109 @@ class _ConfirmScreenState extends State<ConfirmScreen> {
               _uncertainNote(
                   'A helyszínt csak következtettem, ellenőrizd mentés előtt.'),
             const SizedBox(height: 24),
-            Text(
-              'Emlékeztető: előző nap 20:00-kor és 2 órával előtte szólok.',
-              style: theme.textTheme.bodyMedium,
+            Text('Ismétlődés', style: theme.textTheme.labelSmall),
+            const SizedBox(height: 8),
+            DropdownButtonFormField<RecurrenceRule?>(
+              initialValue: _recurrence,
+              decoration: const InputDecoration(
+                constraints: BoxConstraints(minHeight: 56),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              ),
+              items: [
+                const DropdownMenuItem<RecurrenceRule?>(
+                    value: null, child: Text('Nem ismétlődik')),
+                DropdownMenuItem(
+                  value: const RecurrenceRule(freq: 'daily'),
+                  child: const Text('Naponta'),
+                ),
+                DropdownMenuItem(
+                  value: RecurrenceRule(freq: 'weekly', weekday: _when.weekday),
+                  child: Text(
+                      'Minden héten (${DateFormat('EEEE', 'hu_HU').format(_when)})'),
+                ),
+                DropdownMenuItem(
+                  value: RecurrenceRule(
+                      freq: 'weekly', interval: 2, weekday: _when.weekday),
+                  child: const Text('Kéthetente'),
+                ),
+                DropdownMenuItem(
+                  value: RecurrenceRule(freq: 'monthly', monthDay: _when.day),
+                  child: Text('Havonta ${_when.day}-jén'),
+                ),
+                if (_recurrence != null &&
+                    _recurrence!.freq == 'weekly' &&
+                    _recurrence!.weekday != _when.weekday)
+                  DropdownMenuItem(
+                    value: _recurrence,
+                    child: Text(_recurrence!.label),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _recurrence = v),
             ),
+            const SizedBox(height: 24),
+            Text('Emlékeztetők', style: theme.textTheme.labelSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final minutes in ReminderOptions.choices)
+                  FilterChip(
+                    label: Text(ReminderOptions.label(minutes)),
+                    selected: _reminders.contains(minutes),
+                    onSelected: (sel) => setState(() {
+                      if (sel) {
+                        _reminders.add(minutes);
+                      } else {
+                        _reminders.remove(minutes);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 24),
+            Row(children: [
+              Expanded(
+                child: Text('Fontos teendő',
+                    style: theme.textTheme.bodyLarge),
+              ),
+              Switch(
+                value: _highPriority,
+                onChanged: (v) => setState(() => _highPriority = v),
+              ),
+            ]),
+            Row(children: [
+              Expanded(
+                child: Text('Szólj, amikor odaérek (helyszín-alapú)',
+                    style: theme.textTheme.bodyLarge),
+              ),
+              Switch(
+                value: _geofence,
+                onChanged: (v) => setState(() => _geofence = v),
+              ),
+            ]),
+            const SizedBox(height: 16),
+            Text('Címkék', style: theme.textTheme.labelSmall),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _tags,
+              style: const TextStyle(fontSize: 16),
+              decoration: const InputDecoration(
+                hintText: 'Pl. munka, otthon',
+                constraints: BoxConstraints(minHeight: 56),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              ),
+            ),
+            if (widget.audioPath != null) ...[
+              const SizedBox(height: 24),
+              OutlinedButton.icon(
+                onPressed: () => AudioNotePlayer.play(widget.audioPath!),
+                icon: const Icon(Icons.play_arrow_outlined, size: 20),
+                label: const Text('Hangjegyzet lejátszása'),
+              ),
+            ],
             const SizedBox(height: 32),
             PressScale(
               onTap: _saving || _saved ? null : _save,

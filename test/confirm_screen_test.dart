@@ -53,6 +53,8 @@ void main() {
     ))));
     await tester.pumpAndSettle();
     expect(find.text('Teendő módosítása'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Módosítás mentése'), 200,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('Módosítás mentése'), findsOneWidget);
     expect(find.text('Dunakeszi'), findsOneWidget);
     expect(tester.takeException(), isNull);

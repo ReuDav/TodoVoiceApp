@@ -4,8 +4,8 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../models/todo_item.dart';
 
-/// Helyi emlékeztetők: előző nap 20:00-kor és 2 órával az esemény előtt.
-/// Tartalmuk: mit kell tennie és hol kell lennie.
+/// Helyi emlékeztetők a teendőhöz beállított időpontokban (alap:
+/// előző nap 20:00 és 2 órával előtte). Tartalmuk: mit és hol.
 class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -25,8 +25,9 @@ class NotificationService {
     _ready = true;
   }
 
+  static const _slots = 8;
   int _idFor(String todoId, int slot) =>
-      (todoId.hashCode & 0x3fffffff) * 2 + slot;
+      (todoId.hashCode & 0x0fffffff) * _slots + slot;
 
   Future<void> scheduleFor(TodoItem item) async {
     if (!_ready) await init();
@@ -35,44 +36,29 @@ class NotificationService {
     final now = DateTime.now();
     final place = item.location != null ? ' Helyszín: ${item.location}.' : '';
 
-    final dayBefore = DateTime(
-      item.when.year,
-      item.when.month,
-      item.when.day - 1,
-      20,
-      0,
-    );
-    final twoHoursBefore = item.when.subtract(const Duration(hours: 2));
-
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
         'hangteendo_emlekezteto',
         'Teendő-emlékeztetők',
-        channelDescription:
-            'Értesítés előző nap este és 2 órával a teendő előtt.',
+        channelDescription: 'Értesítés a teendő előtt a beállított időben.',
         importance: Importance.high,
         priority: Priority.high,
       ),
     );
 
-    if (dayBefore.isAfter(now)) {
+    final reminders = item.reminders.take(_slots).toList();
+    for (var slot = 0; slot < reminders.length; slot++) {
+      final minutes = reminders[slot];
+      final at = ReminderOptions.timeFor(item.when, minutes);
+      if (!at.isAfter(now)) continue;
+      final title = minutes == ReminderOptions.dayBeforeEvening
+          ? 'Holnap: ${item.title}'
+          : '${ReminderOptions.label(minutes).replaceAll('előtte', 'múlva')}: ${item.title}';
       await _plugin.zonedSchedule(
-        _idFor(item.id, 0),
-        'Holnap: ${item.title}',
-        'Holnap ${_hhmm(item.when)}-kor: ${item.title}.$place',
-        tz.TZDateTime.from(dayBefore, tz.local),
-        details,
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-      );
-    }
-    if (twoHoursBefore.isAfter(now)) {
-      await _plugin.zonedSchedule(
-        _idFor(item.id, 1),
-        '2 óra múlva: ${item.title}',
+        _idFor(item.id, slot),
+        title,
         '${_hhmm(item.when)}-kor: ${item.title}.$place',
-        tz.TZDateTime.from(twoHoursBefore, tz.local),
+        tz.TZDateTime.from(at, tz.local),
         details,
         androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
         uiLocalNotificationDateInterpretation:
@@ -81,9 +67,28 @@ class NotificationService {
     }
   }
 
+  /// Azonnali értesítés (pl. geofence-érkezéskor).
+  Future<void> showNow(String title, String body) async {
+    if (!_ready) await init();
+    await _plugin.show(
+      DateTime.now().millisecondsSinceEpoch & 0x7fffffff,
+      title,
+      body,
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          'hangteendo_emlekezteto',
+          'Teendő-emlékeztetők',
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      ),
+    );
+  }
+
   Future<void> cancelFor(TodoItem item) async {
-    await _plugin.cancel(_idFor(item.id, 0));
-    await _plugin.cancel(_idFor(item.id, 1));
+    for (var slot = 0; slot < _slots; slot++) {
+      await _plugin.cancel(_idFor(item.id, slot));
+    }
   }
 
   String _hhmm(DateTime d) =>

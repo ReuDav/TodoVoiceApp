@@ -11,9 +11,13 @@ Csomagnév: `hu.david.hangteendo`
 
 ## Funkciók
 
-- **Hangbevitel magyarul** (`speech_to_text`, hu_HU). Először
-  eszközön futó (offline) felismerést kér; ha az eszköz nem támogatja,
-  a rendszer alapértelmezett motorja fut.
+- **Hangbevitel Whisperrel eszközön** (`whisper_ggml`, whisper.cpp):
+  small többnyelvű modell (kb. 488 MB egyszeri letöltés, utána offline),
+  automatikus nyelvfelismerés — magyar+angol kevert beszédet is ért.
+  Felvétel WAV fájlba (`record`, 16 kHz mono), csend után vagy manuálisan
+  áll le, átírás folyamatjelzővel. A beállításokban váltható a rendszer
+  (Google, `speech_to_text` hu_HU) motorra; Whisper-hiba esetén
+  automatikusan arra vált vissza.
 - **Szöveges bevitel** ugyanazzal az elemzővel, konkrét placeholderrel.
 - **Magyar elemző** (`lib/parser/hu_parser.dart`): relatív napok
   (ma, holnap, holnapután), hét napjai (pénteken, jövő héten pénteken),
@@ -35,6 +39,37 @@ Csomagnév: `hu.david.hangteendo`
   megosztó felület, Messenger deep linkkel próbálkozva.
 - Törlés swipe-pal vagy hosszan nyomva, megnevezett igével
   („Teendő törlése / Megtartás”), 5 másodperces visszavonással.
+- **Ismétlődő teendők**: „minden hétfőn 18-kor edzés”, „naponta”,
+  „hetente”, „havonta 1-jén”, „minden második kedden”. Készre jelöléskor
+  létrejön a következő alkalom; Google Naptárba RRULE-lal kerül.
+  Szerkesztésben is állítható.
+- **Emlékeztető testreszabás** teendőnként: előző este 20:00, 2 óra,
+  30 perc, 10 perc (több is). Hangból is: „szólj fél órával előtte”.
+- **Kezdőképernyő-widgetek** (`home_widget` + natív Kotlin): kicsi
+  (mikrofon + következő teendő ideje), közepes (következő 3), nagy
+  (mai lista + mikrofon). A mikrofon gomb `hangteendo://record`
+  deep linkkel felvétellel indítja az appot. Adatok minden
+  teendő-változáskor frissülnek.
+- **Megosztás fogadása**: más appból megosztott szöveg (pl. Messenger)
+  elemzés után a megerősítő képernyőre kerül.
+- **Helyszín-alapú emlékeztető**: „amikor hazaérek / odaérek” —
+  pozíciófigyelés 150 m-es körben, érkezéskor értesítés. Korlát:
+  az app futása közben működik (előtér/életben tartott háttér);
+  lezárt app melletti geofence natív GeofencingClientet és háttér-
+  helyengedélyt igényelne. Az otthon helye a beállításokban menthető.
+- **Naptár-nézet**: hét/hónap áttekintés, teendős napok pontokkal
+  jelölve (fontos = piros pont), napi lista koppintásra.
+- **Hangjegyzet**: a Whisper-felvétel fájlja megmarad, a kártyáról
+  és szerkesztésből lejátszható (`audioplayers`).
+- **Prioritás/címkék hangból**: „fontos:”, „sürgős”, „munka:”,
+  „otthon:”, „#címke” — jelölés a kártyán, aznap a fontos elöl.
+
+## Engedélyek
+
+Mikrofon (felvétel), értesítés + pontos ébresztő (emlékeztetők),
+internet (modell-letöltés, helyszín-keresés, naptár-szinkron),
+helymeghatározás (csak helyszín-alapú emlékeztetőhöz és az otthon
+helyének mentéséhez; háttér-helyengedélyt nem kér az app).
 
 ## Dizájn-elvek betartása
 

@@ -4,6 +4,8 @@
 /// „holnap délután 3-kor fogorvos Dunakeszin”.
 /// Kimenet: teendő szövege, dátum-idő, helyszín, és bizonytalansági jelzések,
 /// hogy a megerősítő képernyő a bizonytalan mezőket kiemelhesse.
+import '../models/todo_item.dart';
+
 class ParsedTodo {
   final String title;
   final DateTime when;
@@ -19,6 +21,11 @@ class ParsedTodo {
   final bool locationUncertain;
 
   final String originalText;
+  final RecurrenceRule? recurrence;
+  final List<int> reminders;
+  final TodoPriority priority;
+  final List<String> tags;
+  final bool geofence;
 
   const ParsedTodo({
     required this.title,
@@ -28,6 +35,11 @@ class ParsedTodo {
     required this.timeAssumed,
     required this.locationUncertain,
     required this.originalText,
+    this.recurrence,
+    this.reminders = ReminderOptions.defaults,
+    this.priority = TodoPriority.normal,
+    this.tags = const [],
+    this.geofence = false,
   });
 
   bool get hasUncertainty => dateAssumed || timeAssumed || locationUncertain;
@@ -196,10 +208,160 @@ class HuTodoParser {
     String? location;
     var locationUncertain = false;
 
+    Match? m;
     String cut(Match m) {
       final removed = work.substring(m.start, m.end);
       work = work.replaceRange(m.start, m.end, ' ');
       return removed.trim();
+    }
+
+    // ---- Prioritás, címke, emlékeztető, ismétlődés, geofence ----------
+    // Ezeket az idő-/dátum-elemzés előtt vágjuk ki, hogy pl. a „fél órával
+    // előtte” ne időpontként értelmeződjön.
+    var priority = TodoPriority.normal;
+    final tags = <String>[];
+    var reminders = <int>[];
+    RecurrenceRule? recurrence;
+    var geofence = false;
+    DateTime? recurrenceFirstDate;
+
+    // Címke-előtag: „munka: …”, „otthon: …”, „#munka”
+    m = RegExp(r'^\s*([\p{L}][\p{L}\-]{1,20})\s*:\s*', unicode: true)
+        .firstMatch(work);
+    if (m != null && m.group(1) != 'fontos' && m.group(1) != 'sürgős') {
+      tags.add(m.group(1)!);
+      cut(m);
+    }
+    for (final hm
+        in RegExp(r'#([\p{L}][\p{L}\-]*)', unicode: true).allMatches(work).toList()) {
+      tags.add(hm.group(1)!);
+    }
+    work = work.replaceAll(RegExp(r'#[\p{L}][\p{L}\-]*', unicode: true), ' ');
+
+    m = RegExp(r'(?<![\p{L}\d])(fontos|sürgős|nagyon fontos)(?![\p{L}\d])\s*:?',
+            unicode: true)
+        .firstMatch(work);
+    if (m != null) {
+      priority = TodoPriority.high;
+      cut(m);
+    }
+
+    // Emlékeztető: „szólj fél órával előtte”, „emlékeztess 10 perccel előtte”,
+    // „szólj előző este”, „2 órával előtte szólj”
+    final reminderPatterns = <(RegExp, int)>[
+      (RegExp(r'(?<![\p{L}\d])(?:szólj|emlékeztess(?:él)?|jelezz)?\s*előző\s+(?:este|nap)(?:\s+este)?(?![\p{L}\d])', unicode: true), ReminderOptions.dayBeforeEvening),
+      (RegExp(r'(?<![\p{L}\d])(?:szólj|emlékeztess(?:él)?)?\s*fél\s+órával\s+előtte(?![\p{L}\d])', unicode: true), 30),
+      (RegExp(r'(?<![\p{L}\d])(?:szólj|emlékeztess(?:él)?)?\s*(\d{1,3})\s*perccel\s+előtte(?![\p{L}\d])', unicode: true), -2),
+      (RegExp(r'(?<![\p{L}\d])(?:szólj|emlékeztess(?:él)?)?\s*(\d{1,2}|egy|két|kettő|három)\s*órával\s+előtte(?![\p{L}\d])', unicode: true), -3),
+    ];
+    for (final (re, code) in reminderPatterns) {
+      final rm = re.firstMatch(work);
+      if (rm != null) {
+        final value = switch (code) {
+          -2 => int.parse(rm.group(1)!),
+          -3 => _numValue(rm.group(1)!) * 60,
+          _ => code,
+        };
+        if (!reminders.contains(value)) reminders.add(value);
+        cut(rm);
+      }
+    }
+    if (reminders.isEmpty) reminders = [...ReminderOptions.defaults];
+
+    // Geofence: „amikor hazaérek”, „odaérve”, „hazaérve szólj”
+    m = RegExp(
+            r'(?<![\p{L}\d])(?:amikor\s+|ha\s+)?(hazaérek|hazaérve|odaérek|odaérve|megérkezem|megérkezve)(?![\p{L}\d])',
+            unicode: true)
+        .firstMatch(work);
+    if (m != null) {
+      geofence = true;
+      cut(m);
+    }
+
+    // Ismétlődés
+    final wdAltAll = _weekdays.keys.join('|');
+    // minden második kedden / minden 2. kedden
+    m = RegExp(
+            '(?<![\\p{L}\\d])minden\\s+(második|harmadik|negyedik|\\d+)\\.?\\s+($wdAltAll)(?![\\p{L}\\d])',
+            unicode: true)
+        .firstMatch(work);
+    if (m != null) {
+      final interval = switch (m.group(1)) {
+        'második' => 2,
+        'harmadik' => 3,
+        'negyedik' => 4,
+        _ => int.parse(m.group(1)!),
+      };
+      final wd = _weekdays[m.group(2)]!;
+      recurrence = RecurrenceRule(freq: 'weekly', interval: interval, weekday: wd);
+      var delta = (wd - reference.weekday) % 7;
+      recurrenceFirstDate = _dayStart(reference).add(Duration(days: delta));
+      cut(m);
+    }
+    // minden hétfőn
+    if (recurrence == null) {
+      m = RegExp('(?<![\\p{L}\\d])minden\\s+($wdAltAll)(?![\\p{L}\\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        final wd = _weekdays[m.group(1)]!;
+        recurrence = RecurrenceRule(freq: 'weekly', weekday: wd);
+        final delta = (wd - reference.weekday) % 7;
+        recurrenceFirstDate = _dayStart(reference).add(Duration(days: delta));
+        cut(m);
+      }
+    }
+    // naponta / minden nap / kétnaponta
+    if (recurrence == null) {
+      m = RegExp(r'(?<![\p{L}\d])(naponta|minden\s+nap|kétnaponta)(?![\p{L}\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        recurrence = RecurrenceRule(
+            freq: 'daily', interval: m.group(1) == 'kétnaponta' ? 2 : 1);
+        recurrenceFirstDate = _dayStart(reference);
+        cut(m);
+      }
+    }
+    // hetente / kéthetente
+    if (recurrence == null) {
+      m = RegExp(r'(?<![\p{L}\d])(hetente|kéthetente)(?![\p{L}\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        recurrence = RecurrenceRule(
+            freq: 'weekly',
+            interval: m.group(1) == 'kéthetente' ? 2 : 1,
+            weekday: reference.weekday);
+        recurrenceFirstDate = _dayStart(reference);
+        cut(m);
+      }
+    }
+    // havonta 1-jén / minden hónap 15-én
+    if (recurrence == null) {
+      m = RegExp(
+              r'(?<![\p{L}\d])(?:havonta|minden\s+hónap(?:ban)?)\s+(\d{1,2})(?:-(?:jén|án|én|án)|-(?:je|ja))?(?![\p{L}\d])',
+              unicode: true)
+          .firstMatch(work);
+      if (m != null) {
+        final day = int.parse(m.group(1)!);
+        recurrence = RecurrenceRule(freq: 'monthly', monthDay: day);
+        var first = DateTime(reference.year, reference.month, day);
+        if (first.isBefore(_dayStart(reference))) {
+          first = DateTime(reference.year, reference.month + 1, day);
+        }
+        recurrenceFirstDate = first;
+        cut(m);
+      } else {
+        m = RegExp(r'(?<![\p{L}\d])havonta(?![\p{L}\d])', unicode: true)
+            .firstMatch(work);
+        if (m != null) {
+          recurrence =
+              RecurrenceRule(freq: 'monthly', monthDay: reference.day);
+          recurrenceFirstDate = _dayStart(reference);
+          cut(m);
+        }
+      }
     }
 
     // ---- Időpont -------------------------------------------------------
@@ -219,7 +381,7 @@ class HuTodoParser {
     }
 
     // 1) Óra:perc — 16:00-kor, 16.00, délután 4:30-kor, 4:30 délután
-    var m = RegExp(
+    m = RegExp(
             '(?<![\\p{L}\\d])(?:($partAlt)\\s+)?(\\d{1,2})[:.](\\d{2})$suffixAlt'
             '(?:\\s+($partAlt))?(?![\\p{L}\\d])',
             unicode: true)
@@ -435,6 +597,15 @@ class HuTodoParser {
                   .firstMatch(work);
           if (j2 != null) cut(j2);
         }
+      }
+    }
+    if (date == null && recurrenceFirstDate != null) {
+      date = recurrenceFirstDate;
+      // Ha a mai alkalom időpontja már elmúlt, a következő alkalom jön.
+      final at = DateTime(date.year, date.month, date.day, hour, minute);
+      if (!at.isAfter(reference) && recurrence != null) {
+        final next = recurrence.nextAfter(at);
+        date = _dayStart(next);
       }
     }
     if (date == null) {
@@ -655,6 +826,8 @@ class HuTodoParser {
       }
     }
 
+    if (geofence && location == null) location = 'Otthon';
+
     // ---- Cím tisztítása ------------------------------------------------
     var title = work.replaceAll(RegExp(r'\s+'), ' ').trim();
     for (final f in _fillers) {
@@ -676,6 +849,11 @@ class HuTodoParser {
       timeAssumed: timeAssumed,
       locationUncertain: locationUncertain,
       originalText: original,
+      recurrence: recurrence,
+      reminders: reminders,
+      priority: priority,
+      tags: tags,
+      geofence: geofence,
     );
   }
 

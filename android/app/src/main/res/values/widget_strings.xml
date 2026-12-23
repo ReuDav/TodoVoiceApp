@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_small_desc">Mikrofon és a következő teendő ideje</string>
+    <string name="widget_medium_desc">A következő 3 teendő</string>
+    <string name="widget_large_desc">Mai teendők listája mikrofonnal</string>
+</resources>

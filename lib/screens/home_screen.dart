@@ -3,11 +3,21 @@ import 'package:intl/intl.dart';
 
 import '../models/todo_item.dart';
 import '../parser/hu_parser.dart';
+import 'dart:async';
+
+import 'package:home_widget/home_widget.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+
+import '../services/audio_note.dart';
 import '../services/calendar.dart';
+import '../services/geofence.dart';
 import '../services/notifications.dart';
 import '../services/share.dart';
 import '../services/speech.dart';
 import '../services/storage.dart';
+import '../services/whisper_speech.dart';
+import '../services/widget_sync.dart';
+import 'calendar_screen.dart';
 import '../theme.dart';
 import '../widgets/motion.dart';
 import 'confirm_screen.dart';
@@ -22,6 +32,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _storage = TodoStorage();
   final _speech = SpeechService();
+  final _whisper = WhisperSpeechService();
+  late final _geofence = GeofenceService(_notifications);
   final _calendar = CalendarService();
   final _notifications = NotificationService();
   final _share = ShareService();
@@ -36,6 +48,11 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _calendarConnected = false;
   bool _analyzing = false;
   bool _speechBusy = false;
+  SpeechEngine _engine = SpeechEngine.whisper;
+  bool _transcribing = false;
+  int _transcribePercent = 0;
+  StreamSubscription<List<SharedMediaFile>>? _shareSub;
+  StreamSubscription<Uri?>? _widgetSub;
 
   @override
   void initState() {
@@ -46,6 +63,10 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _textController.dispose();
+    _shareSub?.cancel();
+    _widgetSub?.cancel();
+    _whisper.dispose();
+    _geofence.dispose();
     super.dispose();
   }
 
@@ -53,7 +74,10 @@ class _HomeScreenState extends State<HomeScreen> {
     // Hangfelismerő előinicializálása (engedéllyel), hogy az első
     // gombnyomásra már induljon a felvétel.
     _speech.init();
+    _engine = await SpeechEngineSettings.load();
     await _notifications.init();
+    _initShareIntent();
+    _initWidgetLink();
     final items = await _storage.load();
     final connected = await _calendar.signInSilently();
     if (!mounted) return;
@@ -62,13 +86,48 @@ class _HomeScreenState extends State<HomeScreen> {
       _loading = false;
       _calendarConnected = connected;
     });
+    await WidgetSync.update(_items);
+    await _geofence.watch(_items);
   }
 
-  Future<void> _persist() => _storage.save(_items);
+  Future<void> _persist() async {
+    await _storage.save(_items);
+    await WidgetSync.update(_items);
+    await _geofence.watch(_items);
+  }
+
+  /// Megosztott szöveg fogadása más appból → elemzés → megerősítés.
+  void _initShareIntent() {
+    void handle(List<SharedMediaFile> files) {
+      for (final f in files) {
+        final text = f.path.trim();
+        if (text.isNotEmpty && (f.type == SharedMediaType.text || f.type == SharedMediaType.url)) {
+          _analyze(text);
+          break;
+        }
+      }
+      ReceiveSharingIntent.instance.reset();
+    }
+
+    _shareSub = ReceiveSharingIntent.instance.getMediaStream().listen(handle);
+    ReceiveSharingIntent.instance.getInitialMedia().then(handle);
+  }
+
+  /// Widget mikrofon gombja: hangteendo://record deep linkkel indul felvétel.
+  void _initWidgetLink() {
+    void handle(Uri? uri) {
+      if (uri != null && uri.host == 'record' && !_listening) {
+        _toggleListening();
+      }
+    }
+
+    _widgetSub = HomeWidget.widgetClicked.listen(handle);
+    HomeWidget.initiallyLaunchedFromHomeWidget().then(handle);
+  }
 
   List<TodoItem> get _upcoming =>
       _items.where((i) => !i.done && i.when.isAfter(DateTime.now())).toList()
-        ..sort((a, b) => a.when.compareTo(b.when));
+        ..sort(TodoItem.compareForList);
 
   void _toast(String message, {int seconds = 4}) {
     if (!mounted) return;
@@ -84,6 +143,123 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ---- Bevitel ---------------------------------------------------------
   Future<void> _toggleListening() async {
+    if (_speechBusy || _transcribing) return;
+    if (_engine == SpeechEngine.whisper) {
+      await _toggleWhisper();
+      return;
+    }
+    await _toggleSystemSpeech();
+  }
+
+  Future<void> _toggleWhisper() async {
+    if (_listening) {
+      setState(() => _listening = false);
+      await _finishWhisper();
+      return;
+    }
+    if (!await _whisper.isModelDownloaded()) {
+      final ok = await _downloadModelDialog();
+      if (!ok) return;
+    }
+    setState(() {
+      _error = null;
+      _heard = '';
+      _listening = true;
+    });
+    try {
+      await _whisper.startRecording(onSilenceStop: () {
+        if (_listening) _toggleWhisper();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _listening = false;
+        _error = e is StateError ? e.message : 'A felvétel nem indult el.';
+      });
+    }
+  }
+
+  Future<void> _finishWhisper() async {
+    setState(() {
+      _transcribing = true;
+      _transcribePercent = 0;
+    });
+    try {
+      final (text, audioPath) = await _whisper.stopAndTranscribe(
+        onProgress: (percent) {
+          if (mounted) setState(() => _transcribePercent = percent);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _transcribing = false;
+        _heard = text;
+      });
+      await _analyze(text, audioPath: audioPath);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _transcribing = false);
+      _toast(
+        '${e is StateError ? e.message : 'Whisper hiba.'} '
+        'Átváltok a rendszer-felismerőre.',
+        seconds: 6,
+      );
+      await _toggleSystemSpeech();
+    }
+  }
+
+  /// Modell-letöltés első használatkor, folyamatjelzővel.
+  Future<bool> _downloadModelDialog() async {
+    var progress = 0.0;
+    String? error;
+    final result = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Whisper modell letöltése'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(
+              'A magyar+angol beszédfelismerés eszközön fut. '
+              'Egyszeri letöltés: kb. ${WhisperSpeechService.modelSizeMb} MB '
+              '(small modell), utána offline működik.',
+            ),
+            const SizedBox(height: 16),
+            LinearProgressIndicator(value: progress == 0 ? null : progress),
+            const SizedBox(height: 8),
+            Text(error ?? '${(progress * 100).round()}%'),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Mégse'),
+            ),
+            TextButton(
+              onPressed: () async {
+                setLocal(() => error = null);
+                try {
+                  await _whisper.downloadModel((p) {
+                    if (ctx.mounted) setLocal(() => progress = p);
+                  });
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  if (ctx.mounted) {
+                    setLocal(() => error =
+                        'Letöltési hiba. Ellenőrizd az internetet, vagy '
+                        'válts rendszer-felismerőre a beállításokban.');
+                  }
+                }
+              },
+              child: const Text('Letöltés'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return result ?? false;
+  }
+
+  Future<void> _toggleSystemSpeech() async {
     if (_speechBusy) return; // dupla koppintás ne indítson/leállítson
     if (_listening) {
       // Manuális leállítás: a szolgáltatás final eredményként kézbesíti
@@ -133,20 +309,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _analyze(String text) async {
+  Future<void> _analyze(String text, {String? audioPath}) async {
     if (_analyzing) return;
     _analyzing = true;
     try {
-      await _analyzeInner(text);
+      await _analyzeInner(text, audioPath: audioPath);
     } finally {
       _analyzing = false;
     }
   }
 
-  Future<void> _analyzeInner(String text) async {
+  Future<void> _analyzeInner(String text, {String? audioPath}) async {
     final parsed = _parser.parse(text);
     final item = await Navigator.of(context).push<TodoItem>(
-      MaterialPageRoute(builder: (_) => ConfirmScreen(parsed: parsed)),
+      MaterialPageRoute(
+          builder: (_) => ConfirmScreen(parsed: parsed, audioPath: audioPath)),
     );
     if (item == null || !mounted) return;
     setState(() => _items = [..._items, item]);
@@ -237,6 +414,29 @@ class _HomeScreenState extends State<HomeScreen> {
     await _persist();
     if (updated.done) {
       await _notifications.cancelFor(updated);
+      // Ismétlődő teendő: következő alkalom létrehozása.
+      if (item.recurrence != null) {
+        final next = TodoItem(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          title: item.title,
+          when: item.recurrence!.nextAfter(item.when),
+          location: item.location,
+          originalText: item.originalText,
+          recurrence: item.recurrence,
+          reminders: item.reminders,
+          priority: item.priority,
+          tags: item.tags,
+          geofence: item.geofence,
+          geofenceLat: item.geofenceLat,
+          geofenceLng: item.geofenceLng,
+        );
+        setState(() => _items = [..._items, next]);
+        await _persist();
+        await _notifications.scheduleFor(next);
+        _toast('Következő alkalom: '
+            '${DateFormat('MMMM d. HH:mm', 'hu_HU').format(next.when)}');
+        // A naptárban az RRULE már tartalmazza a következő alkalmat is.
+      }
     } else {
       await _notifications.scheduleFor(updated);
     }
@@ -293,17 +493,11 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _items = _items
             .map((i) => i.id == edited.id
-                ? TodoItem(
-                    id: i.id,
-                    title: i.title,
-                    when: i.when,
-                    location: i.location,
-                    done: i.done,
+                ? i.copyWith(
                     syncState: eventId != null
                         ? SyncState.synced
                         : SyncState.syncFailed,
                     calendarEventId: eventId ?? i.calendarEventId,
-                    originalText: i.originalText,
                   )
                 : i)
             .toList();
@@ -376,6 +570,114 @@ class _HomeScreenState extends State<HomeScreen> {
     if (ok == true) _deleteWithUndo(item);
   }
 
+  Future<void> _settingsDialog() async {
+    final downloaded = await _whisper.isModelDownloaded();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Beállítások'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Beszédfelismerő motor'),
+            ),
+            RadioListTile<SpeechEngine>(
+              value: SpeechEngine.whisper,
+              groupValue: _engine,
+              title: const Text('Whisper (eszközön)'),
+              subtitle: Text(downloaded
+                  ? 'Small modell letöltve, magyar+angol, offline'
+                  : 'Small modell: kb. ${WhisperSpeechService.modelSizeMb} MB letöltés'),
+              onChanged: (v) async {
+                if (v == null) return;
+                setState(() => _engine = v);
+                setLocal(() {});
+                await SpeechEngineSettings.save(v);
+              },
+            ),
+            RadioListTile<SpeechEngine>(
+              value: SpeechEngine.system,
+              groupValue: _engine,
+              title: const Text('Rendszer (Google)'),
+              subtitle: const Text('Magyar felismerés, internet kellhet'),
+              onChanged: (v) async {
+                if (v == null) return;
+                setState(() => _engine = v);
+                setLocal(() {});
+                await SpeechEngineSettings.save(v);
+              },
+            ),
+            const Divider(),
+            ListTile(
+              leading: const Icon(Icons.home_outlined),
+              title: const Text('Otthon helyének mentése'),
+              subtitle: const Text(
+                  'A „amikor hazaérek” teendőkhöz az aktuális helyed'),
+              onTap: () async {
+                final ok = await _geofence.saveCurrentAsHome();
+                if (ctx.mounted) {
+                  _toast(ok
+                      ? 'Otthon helye elmentve.'
+                      : 'Nem sikerült: ellenőrizd a helymeghatározást és az engedélyt.');
+                }
+              },
+            ),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Kész'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Prioritás/címke/ismétlődés jelölések egy sorban.
+  Widget _badges(ThemeData theme, TodoItem item) {
+    final chips = <Widget>[
+      if (item.priority == TodoPriority.high)
+        const Chip(
+          avatar: Icon(Icons.star, size: 16),
+          label: Text('Fontos'),
+          visualDensity: VisualDensity.compact,
+        ),
+      if (item.recurrence != null)
+        Chip(
+          avatar: const Icon(Icons.repeat, size: 16),
+          label: Text(item.recurrence!.label),
+          visualDensity: VisualDensity.compact,
+        ),
+      if (item.geofence)
+        const Chip(
+          avatar: Icon(Icons.place_outlined, size: 16),
+          label: Text('Odaérkezéskor'),
+          visualDensity: VisualDensity.compact,
+        ),
+      for (final tag in item.tags)
+        Chip(label: Text('#$tag'), visualDensity: VisualDensity.compact),
+    ];
+    if (chips.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(spacing: 8, runSpacing: 4, children: chips),
+    );
+  }
+
+  Widget? _audioButton(TodoItem item) {
+    if (item.audioPath == null) return null;
+    return Tooltip(
+      message: 'Hangjegyzet lejátszása',
+      child: IconButton(
+        onPressed: () => AudioNotePlayer.play(item.audioPath!),
+        icon: const Icon(Icons.play_circle_outline, size: 20),
+      ),
+    );
+  }
+
   // ---- Felület ---------------------------------------------------------
   @override
   Widget build(BuildContext context) {
@@ -407,6 +709,32 @@ class _HomeScreenState extends State<HomeScreen> {
                               style: theme.textTheme.bodyMedium,
                             ),
                           ],
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Naptár-nézet',
+                        child: IconButton(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => CalendarScreen(
+                                items: _items,
+                                onTapItem: (item) {
+                                  Navigator.of(context).pop();
+                                  _editItem(item);
+                                },
+                              ),
+                            ),
+                          ),
+                          icon: const Icon(Icons.calendar_month_outlined),
+                          iconSize: 24,
+                        ),
+                      ),
+                      Tooltip(
+                        message: 'Beállítások',
+                        child: IconButton(
+                          onPressed: _settingsDialog,
+                          icon: const Icon(Icons.settings_outlined),
+                          iconSize: 24,
                         ),
                       ),
                       Tooltip(
@@ -470,7 +798,20 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            if (_listening || _heard.isNotEmpty)
+            if (_transcribing)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: Column(children: [
+                  LinearProgressIndicator(
+                      value: _transcribePercent == 0
+                          ? null
+                          : _transcribePercent / 100),
+                  const SizedBox(height: 8),
+                  Text('Átírás Whisperrel… $_transcribePercent%',
+                      style: theme.textTheme.bodyMedium),
+                ]),
+              )
+            else if (_listening || _heard.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: Text(
@@ -652,9 +993,11 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ]),
           ],
+          _badges(theme, item),
           const SizedBox(height: 16),
           Row(children: [
             Flexible(child: _syncBadge(theme, item)),
+            ?_audioButton(item),
             Tooltip(
               message: 'Teendő elküldése üzenetben',
               child: IconButton(
@@ -793,11 +1136,13 @@ class _HomeScreenState extends State<HomeScreen> {
                               child: Text(item.location!,
                                   maxLines: 2, overflow: TextOverflow.ellipsis),
                             ),
+                          _badges(theme, item),
                           const SizedBox(height: 4),
                           _syncBadge(theme, item),
                         ],
                       ),
                     ),
+                    ?_audioButton(item),
                     Tooltip(
                       message: 'Teendő elküldése üzenetben',
                       child: IconButton(

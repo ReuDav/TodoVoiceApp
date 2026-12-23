@@ -84,18 +84,25 @@ class CalendarService {
 
   gcal.Event _buildEvent(TodoItem item) {
     final end = item.when.add(const Duration(hours: 1));
-    // Emlékeztetők a naptárban is: 2 órával előtte, és előző nap 20:00.
-    final dayBefore20 = DateTime(
-      item.when.year,
-      item.when.month,
-      item.when.day - 1,
-      20,
-    );
-    final minutesDayBefore = item.when.difference(dayBefore20).inMinutes;
+    final overrides = <gcal.EventReminder>[];
+    for (final minutes in item.reminders) {
+      final at = ReminderOptions.timeFor(item.when, minutes);
+      final diff = item.when.difference(at).inMinutes;
+      // Google: max 4 hét (40320 perc) emlékeztető.
+      if (diff >= 0 && diff <= 40320) {
+        overrides.add(gcal.EventReminder(method: 'popup', minutes: diff));
+      }
+    }
+    final extra = [
+      if (item.recurrence != null) 'Ismétlődés: ${item.recurrence!.label}',
+      if (item.priority == TodoPriority.high) 'Fontos teendő.',
+      if (item.tags.isNotEmpty) 'Címkék: ${item.tags.join(', ')}',
+    ].join('\n');
     return gcal.Event(
       summary: item.title,
       location: item.location,
-      description: 'HangTeendő alkalmazásból rögzítve.',
+      description:
+          'HangTeendő alkalmazásból rögzítve.${extra.isEmpty ? '' : '\n$extra'}',
       start: gcal.EventDateTime(
         dateTime: item.when.toUtc(),
         timeZone: 'Europe/Budapest',
@@ -104,13 +111,10 @@ class CalendarService {
         dateTime: end.toUtc(),
         timeZone: 'Europe/Budapest',
       ),
+      recurrence: item.recurrence != null ? [item.recurrence!.rrule] : null,
       reminders: gcal.EventReminders(
         useDefault: false,
-        overrides: [
-          gcal.EventReminder(method: 'popup', minutes: 120),
-          if (minutesDayBefore > 120)
-            gcal.EventReminder(method: 'popup', minutes: minutesDayBefore),
-        ],
+        overrides: overrides,
       ),
     );
   }
