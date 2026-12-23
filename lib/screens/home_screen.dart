@@ -92,7 +92,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await _maybeShowWhatsNew();
   }
 
-  static const appVersion = '1.1.1';
+  static const appVersion = '1.1.2';
 
   Future<void> _maybeShowWhatsNew() async {
     final prefs = await SharedPreferences.getInstance();
